@@ -170,7 +170,7 @@ export function syncText(sync: State['sync']): { shared: boolean; short: string;
   if (sync === 'server') return { shared: true, short: '서버에 동기화', long: '서버에 저장 — 비밀번호로 들어온 모든 기기에서 같은 내용이 보여요' };
   if (sync === 'artifact') return { shared: true, short: '계정에 동기화', long: '계정에 저장 — 다른 기기에서도 보여요' };
   if (sync === 'server-nostore') return { shared: false, short: '이 기기에만 저장', long: '서버 저장소(Vercel Blob)가 아직 연결되지 않아 이 브라우저에만 저장돼요' };
-  return { shared: false, short: '이 브라우저에 저장', long: '이 브라우저에 저장 — 백업은 버전저장 탭에서' };
+  return { shared: false, short: '이 브라우저에 저장', long: '이 브라우저에 자동 저장 — 백업은 버전 탭에서' };
 }
 
 export function activeVersion(p: Project | null): Version | null {
@@ -194,7 +194,7 @@ export const useStore = create<State>((set, get) => {
   const persist = (quiet = false) => {
     if (!quiet) editPending = true;
     if (saveTimer) clearTimeout(saveTimer);
-    if (get().saveState !== 'saving') set({ saveState: 'saving' });
+    if (!quiet && get().saveState !== 'saving') set({ saveState: 'saving' });
     saveTimer = setTimeout(() => void saveNow(), 700);
   };
   /** Write pending changes of the open project now (before switching projects). */
@@ -719,7 +719,8 @@ export const useStore = create<State>((set, get) => {
       set({ selection: [id], placingPerson: null, panel: 'inspect' });
     },
     setActiveVersion: (id) => {
-      if (get().project?.activeVersionId !== id) useScene.getState().captureThumb?.();
+      if (get().project?.activeVersionId === id) return;
+      useScene.getState().captureThumb?.();
       get().mutate((p) => {
         p.activeVersionId = id;
       }, false);

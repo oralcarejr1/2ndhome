@@ -155,7 +155,19 @@ export function MatInput({ label, value, onChange, palette }: { label: string; v
   );
 }
 
-export function Confirm({ label, onConfirm, className = 'btn-xs danger' }: { label: ReactNode; onConfirm: () => void; className?: string }) {
+export function Confirm({
+  label,
+  onConfirm,
+  className = 'btn-xs danger',
+  confirmLabel = '한 번 더 누르면 실행',
+  title,
+}: {
+  label: ReactNode;
+  onConfirm: () => void;
+  className?: string;
+  confirmLabel?: string;
+  title?: string;
+}) {
   const [armed, setArmed] = useState(false);
   useEffect(() => {
     if (!armed) return;
@@ -165,6 +177,7 @@ export function Confirm({ label, onConfirm, className = 'btn-xs danger' }: { lab
   return (
     <button
       className={className}
+      title={title}
       style={armed ? { background: 'var(--bad)', color: '#fff', borderColor: 'var(--bad)' } : undefined}
       onClick={() => {
         if (armed) {
@@ -173,7 +186,7 @@ export function Confirm({ label, onConfirm, className = 'btn-xs danger' }: { lab
         } else setArmed(true);
       }}
     >
-      {armed ? '한 번 더 누르면 실행' : label}
+      {armed ? confirmLabel : label}
     </button>
   );
 }
