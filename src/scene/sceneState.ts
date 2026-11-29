@@ -69,3 +69,9 @@ export const useScene = create<SceneState>((set) => ({
 export function requestCamera(preset: NonNullable<SceneState['camReq']>['preset'], extra: { x?: number; z?: number; f?: number } = {}) {
   useScene.getState().set({ camReq: { preset, t: Date.now(), ...extra } });
 }
+
+/** Live virtual joystick vector for 1st-person mobile walkthrough (read in useFrame with zero re-renders). */
+export const walkJoy = { fx: 0, fz: 0 };
+
+/** Live horizontal forward direction of the active 3D/top camera (XZ plane) for screen-relative nudge controls. */
+export const camForward = { x: 0, z: -1 };

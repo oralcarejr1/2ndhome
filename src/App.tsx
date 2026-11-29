@@ -1,5 +1,6 @@
 import {
   Box,
+  BrickWall,
   Camera,
   Check,
   ChevronDown,
@@ -15,6 +16,7 @@ import {
   Lock,
   Minus,
   Moon,
+  Move,
   Palette,
   PanelLeftClose,
   PanelLeftOpen,
@@ -41,6 +43,7 @@ import { useEffect, useMemo, useRef, useState, type RefObject } from 'react';
 import { PRODUCTS } from './catalog/products';
 import { anthro, ideals } from './lib/ergonomics';
 import { fmtWon, itemAxes, normDeg, polyArea } from './lib/geometry';
+import { isTouchOnlyDevice, type SheetDetent } from './lib/touch';
 import { resolveMats } from './models';
 import { requestCamera, useScene } from './scene/sceneState';
 import { Viewport } from './scene/Viewport';
@@ -53,6 +56,7 @@ import { dataUrlToBlob, download, Modal } from './ui/common';
 import { useLayoutTotals } from './ui/ergo';
 import { Inspector } from './ui/Inspector';
 import { LoginScreen } from './ui/Login';
+import { NudgePad, SheetGrabber, WalkJoystick } from './ui/MobileControls';
 import { Moodboard } from './ui/Moodboard';
 import { PlanEditor } from './ui/PlanEditor';
 import { ProductEditor } from './ui/ProductEditor';
@@ -136,9 +140,13 @@ function Studio() {
   const [editor, setEditor] = useState<{ base?: Product; importUrl?: string } | null>(null);
   const [help, setHelp] = useState(false);
   const [mtab, setMtab] = useState<'left' | 'right' | 'none'>('none');
+  const [sheetSize, setSheetSize] = useState<'half' | 'full'>('half');
+  const [sheetDragY, setSheetDragY] = useState(0);
+  const [nudgeOpen, setNudgeOpen] = useState(false);
   const [toastOn, setToastOn] = useState(false);
   const v = activeVersion(project)!;
   const furnCount = v.items.filter((i) => !i.locked).length;
+  const touchOnly = isTouchOnlyDevice();
 
   const walkPanelsRef = useRef<{ left: boolean; right: boolean } | null>(null);
   const prevViewRef = useRef(view);
@@ -150,6 +158,10 @@ function Studio() {
     return () => clearTimeout(t);
   }, [toast]);
 
+  useEffect(() => {
+    if (!selection.length || (isMobile && mtab !== 'none')) setNudgeOpen(false);
+  }, [selection.length, isMobile, mtab]);
+
   // Auto-collapse side panels when entering 1st-person walk mode, and restore on exit
   useEffect(() => {
     const prev = prevViewRef.current;
@@ -159,6 +171,7 @@ function Studio() {
       walkPanelsRef.current = { left: st.leftOpen, right: st.rightOpen };
       useStore.setState({ leftOpen: false, rightOpen: false });
       if (isMobile) setMtab('none');
+      setNudgeOpen(false);
     } else if (prev === 'walk' && view !== 'walk' && walkPanelsRef.current) {
       useStore.setState({ leftOpen: walkPanelsRef.current.left, rightOpen: walkPanelsRef.current.right });
       walkPanelsRef.current = null;
@@ -166,6 +179,23 @@ function Studio() {
   }, [view, isMobile]);
 
   useKeys(view === '2d' && editPlan);
+
+  const closeMobileSheet = () => {
+    setMtab('none');
+    setSheetDragY(0);
+  };
+
+  const openMobileSheet = (tab: 'left' | 'right') => {
+    setMtab(tab);
+    setSheetSize('half');
+    setSheetDragY(0);
+  };
+
+  const handleSheetDetent = (next: SheetDetent) => {
+    setSheetDragY(0);
+    if (next === 'closed') setMtab('none');
+    else setSheetSize(next);
+  };
 
   const toggleEditPlan = (on: boolean) => {
     setEditPlan(on);
@@ -198,7 +228,7 @@ function Studio() {
     if (isMobile) {
       setSplitMood(false);
       useStore.setState({ rightOpen: true });
-      setMtab('right');
+      openMobileSheet('right');
       return;
     }
     if (rightOpen && !splitMood) {
@@ -208,6 +238,12 @@ function Studio() {
       useStore.setState({ rightOpen: true });
     }
   };
+
+  const mobileSheetCls = isMobile
+    ? (sheetSize === 'full' ? ' sheet-full' : '') + (sheetDragY !== 0 ? ' sheet-dragging' : '')
+    : '';
+  const mobileSheetStyle = isMobile && sheetDragY !== 0 ? { transform: `translateY(${Math.max(-180, sheetDragY)}px)` } : undefined;
+  const rightSheetTitle = splitMood ? '무드보드 레퍼런스' : planEditActive ? '2D 도면 편집' : selection.length > 0 ? '선택 가구 속성' : '공간 마감';
 
   return (
     <div className="studio-root">
@@ -223,13 +259,15 @@ function Studio() {
         <Header
           isMobile={isMobile}
           onToggleLeft={() => {
-            if (isMobile) setMtab(mtab === 'left' ? 'none' : 'left');
-            else useStore.setState({ leftOpen: !leftOpen });
+            if (isMobile) {
+              if (mtab === 'left') closeMobileSheet();
+              else openMobileSheet('left');
+            } else useStore.setState({ leftOpen: !leftOpen });
           }}
           onVersions={() => {
             setLeftTab('versions');
             if (view === 'mood') setView('3d');
-            if (isMobile) setMtab('left');
+            if (isMobile) openMobileSheet('left');
             else useStore.setState({ leftOpen: true });
           }}
           splitMood={splitMood}
@@ -238,7 +276,11 @@ function Studio() {
         />
 
         {view !== 'mood' && (
-          <aside className={'left-panel' + (!leftOpen ? ' collapsed' : '') + (isMobile && mtab !== 'left' ? ' m-hidden' : '')}>
+          <aside
+            className={'left-panel' + (!leftOpen ? ' collapsed' : '') + (isMobile && mtab !== 'left' ? ' m-hidden' : '') + mobileSheetCls}
+            style={mtab === 'left' ? mobileSheetStyle : undefined}
+          >
+            {isMobile && <SheetGrabber size={sheetSize} label="카탈로그 · 목록" onChangeSize={handleSheetDetent} onDragOffset={setSheetDragY} />}
             <div className="left-tabs">
               {(
                 [
@@ -254,16 +296,26 @@ function Studio() {
               ))}
             </div>
             <div className="left-panel-content">
-              {leftTab === 'catalog' && <CatalogPanel onCustom={(base, importUrl) => setEditor({ base, importUrl })} />}
-              {leftTab === 'placed' && <LayoutListPanel />}
-              {leftTab === 'human' && <HumanPanel />}
+              {leftTab === 'catalog' && (
+                <CatalogPanel
+                  isMobile={isMobile}
+                  onPlaced={isMobile ? closeMobileSheet : undefined}
+                  onCustom={(base, importUrl) => setEditor({ base, importUrl })}
+                />
+              )}
+              {leftTab === 'placed' && <LayoutListPanel onFocusDone={isMobile ? closeMobileSheet : undefined} />}
+              {leftTab === 'human' && <HumanPanel onFocusDone={isMobile ? closeMobileSheet : undefined} />}
               {leftTab === 'versions' && <VersionsPanel onCompare={() => setCompare(true)} />}
             </div>
           </aside>
         )}
 
         {view !== 'mood' && (
-          <aside className={'right-panel' + (!rightOpen ? ' collapsed' : '') + (isMobile && mtab !== 'right' ? ' m-hidden' : '')}>
+          <aside
+            className={'right-panel' + (!rightOpen ? ' collapsed' : '') + (isMobile && mtab !== 'right' ? ' m-hidden' : '') + mobileSheetCls}
+            style={mtab === 'right' ? mobileSheetStyle : undefined}
+          >
+            {isMobile && <SheetGrabber size={sheetSize} label={rightSheetTitle} onChangeSize={handleSheetDetent} onDragOffset={setSheetDragY} />}
             {splitMood ? (
               <div className="right-panel-inner">
                 <div className="drawer-subhead">
@@ -284,37 +336,49 @@ function Studio() {
           </aside>
         )}
 
-        {(view === '3d' || view === 'top') && <ViewportHud />}
-        {showSelectionBar && <SelectionBar inspectorOpen={rightOpen && !splitMood} onToggleInspector={openInspector} />}
-        {(view === '3d' || view === 'top') && <CameraBar />}
-        {view === 'walk' && <PovHud />}
-        <PlaceHint />
+        {(view === '3d' || view === 'top') && <ViewportHud isMobile={isMobile} />}
+        {showSelectionBar && (
+          <SelectionBar
+            inspectorOpen={isMobile ? mtab === 'right' : rightOpen && !splitMood}
+            onToggleInspector={openInspector}
+            nudgeOpen={nudgeOpen}
+            onToggleNudge={() => setNudgeOpen((x) => !x)}
+          />
+        )}
+        {showSelectionBar && nudgeOpen && <NudgePad onClose={() => setNudgeOpen(false)} />}
+        {(view === '3d' || view === 'top') && <CameraBar isMobile={isMobile} />}
+        {view === 'walk' && (isMobile || touchOnly) && <WalkJoystick />}
+        {view === 'walk' && <PovHud isMobile={isMobile || touchOnly} />}
+        <PlaceHint isMobile={isMobile || touchOnly} />
         <HeatLegend />
         {toastOn && toast && <div className={'studio-toast' + (showSelectionBar ? ' raised' : '')}>{toast.msg}</div>}
       </main>
 
       {isMobile && view !== 'mood' && (
         <nav className="mobile-tabs">
-          <button className={mtab === 'left' ? 'on' : ''} onClick={() => setMtab(mtab === 'left' ? 'none' : 'left')}>
-            <Sofa size={15} /> 카탈로그·목록
+          <button className={mtab === 'left' ? 'on' : ''} onClick={() => (mtab === 'left' ? closeMobileSheet() : openMobileSheet('left'))}>
+            <Sofa size={16} /> 카탈로그·목록
           </button>
           <button
             className={mtab === 'right' ? 'on' : ''}
             onClick={() => {
               useStore.setState({ rightOpen: true });
-              setMtab(mtab === 'right' ? 'none' : 'right');
+              if (mtab === 'right') closeMobileSheet();
+              else openMobileSheet('right');
             }}
           >
-            <SlidersHorizontal size={15} /> 속성·마감
+            <SlidersHorizontal size={16} />
+            <span>{selection.length > 0 ? '선택 속성' : '속성·마감'}</span>
+            {selection.length > 0 && <em className="mobile-tab-dot" aria-hidden="true" />}
           </button>
-          <button className={mtab === 'none' ? 'on' : ''} onClick={() => setMtab('none')}>
-            <Box size={15} /> 화면 크게
+          <button className={mtab === 'none' ? 'on' : ''} onClick={closeMobileSheet}>
+            <Box size={16} /> 화면 크게
           </button>
         </nav>
       )}
       {editor && <ProductEditor base={editor.base} importUrl={editor.importUrl} onClose={() => setEditor(null)} />}
       {compare && <CompareModal onClose={() => setCompare(false)} />}
-      {help && <Help onClose={() => setHelp(false)} />}
+      {help && <Help onClose={() => setHelp(false)} isMobile={isMobile || touchOnly} />}
       <ShotModal />
       <span hidden>{project.id}</span>
     </div>
@@ -479,7 +543,7 @@ function Header({
             {rightOpen ? <PanelRightClose size={15} /> : <PanelRightOpen size={15} />}
           </button>
         )}
-        <button className="icon-pill hide-m" onClick={onHelp} title="단축키 · 도움말" aria-label="도움말">
+        <button className="icon-pill" onClick={onHelp} title="조작 가이드 · 단축키" aria-label="도움말">
           <HelpCircle size={15} />
         </button>
       </div>
@@ -488,7 +552,7 @@ function Header({
 }
 
 // ------------------------------------------------------------------ persistent bottom-left viewport HUD
-function ViewportHud() {
+function ViewportHud({ isMobile }: { isMobile: boolean }) {
   const project = useStore((s) => s.project)!;
   const show = useStore((s) => s.show);
   const setShow = useStore((s) => s.setShow);
@@ -509,8 +573,8 @@ function ViewportHud() {
   const extraLayersOn = show.heatmap || show.clearance || show.grid;
 
   return (
-    <div className="viewport-hud" ref={hudRef}>
-      <button className={'hud-btn' + (pop === 'light' ? ' on' : '')} onClick={() => setPop(pop === 'light' ? null : 'light')} title="채광 및 조명 설정">
+    <div className={'viewport-hud' + (pop ? ' pop-open' : '')} ref={hudRef}>
+      <button className={'hud-btn' + (pop === 'light' ? ' on' : '')} onClick={() => setPop(pop === 'light' ? null : 'light')} title="채광 및 조명 설정" aria-label="채광 및 조명">
         {curTime.id === 'morning' && <Sunrise size={14} />}
         {curTime.id === 'noon' && <Sun size={14} />}
         {curTime.id === 'golden' && <Sunset size={14} />}
@@ -518,11 +582,17 @@ function ViewportHud() {
         <span>{curTime.short}</span>
       </button>
       <span className="pill-sep" />
-      <button className={'hud-btn' + (pop === 'walls' ? ' on' : '')} onClick={() => setPop(pop === 'walls' ? null : 'walls')} title="벽 표시 모드">
+      <button
+        className={'hud-btn' + (pop === 'walls' ? ' on' : show.walls !== 'auto' ? ' accent' : '')}
+        onClick={() => setPop(pop === 'walls' ? null : 'walls')}
+        title={`벽 표시 모드 (${curWall.label})`}
+        aria-label={`벽 표시 모드: ${curWall.label}`}
+      >
+        <BrickWall size={14} />
         <span>{curWall.label}</span>
       </button>
       <span className="pill-sep" />
-      <button className={'hud-btn' + (pop === 'layers' || extraLayersOn ? ' accent' : '')} onClick={() => setPop(pop === 'layers' ? null : 'layers')} title="표시 레이어 및 스냅">
+      <button className={'hud-btn' + (pop === 'layers' || extraLayersOn ? ' accent' : '')} onClick={() => setPop(pop === 'layers' ? null : 'layers')} title="표시 레이어 및 스냅" aria-label="표시 레이어 및 스냅">
         <Layers size={14} />
         <span>레이어</span>
       </button>
@@ -531,9 +601,10 @@ function ViewportHud() {
         className={'hud-btn' + (show.people && avatar ? ' accent' : '')}
         onClick={() => (avatar ? setShow({ people: !show.people }) : updateAvatar({}))}
         title="실제 사람 크기 아바타 표시"
+        aria-label="사람 아바타 표시"
       >
         <User size={14} />
-        <span className="mono">{prof?.height}cm</span>
+        {!isMobile && <span className="mono">{prof?.height}cm</span>}
       </button>
 
       {pop === 'light' && (
@@ -648,7 +719,17 @@ function swapPosition(it: PlacedItem, from: Product, to: Product) {
   return { x: back[0] + (uz[0] * to.dims.d) / 2, z: back[1] + (uz[1] * to.dims.d) / 2 };
 }
 
-function SelectionBar({ inspectorOpen, onToggleInspector }: { inspectorOpen: boolean; onToggleInspector: () => void }) {
+function SelectionBar({
+  inspectorOpen,
+  onToggleInspector,
+  nudgeOpen,
+  onToggleNudge,
+}: {
+  inspectorOpen: boolean;
+  onToggleInspector: () => void;
+  nudgeOpen: boolean;
+  onToggleNudge: () => void;
+}) {
   const project = useStore((s) => s.project)!;
   const selection = useStore((s) => s.selection);
   const updateItems = useStore((s) => s.updateItems);
@@ -666,6 +747,10 @@ function SelectionBar({ inspectorOpen, onToggleInspector }: { inspectorOpen: boo
     setSwapOpen(false);
   }, [selection]);
 
+  useEffect(() => {
+    if (nudgeOpen) setSwapOpen(false);
+  }, [nudgeOpen]);
+
   // Single person avatar selected
   if (people.length === 1 && !items.length) {
     const h = people[0];
@@ -674,28 +759,33 @@ function SelectionBar({ inspectorOpen, onToggleInspector }: { inspectorOpen: boo
       updateItems([h.id], (x) => Object.assign(x as unknown as typeof h, { pose, y: pose === 'sit' ? h.y || 45 : pose === 'lie' ? h.y || 42 : 0 }));
     return (
       <div className="selection-bar" ref={barRef}>
-        <span className="sel-bar-name">
-          {prof?.name} <em className="mono">{prof?.height}cm</em>
-        </span>
-        <span className="pill-sep" />
-        {(
-          [
-            ['stand', '서기'],
-            ['sit', '앉기'],
-            ['lie', '눕기'],
-          ] as [Pose, string][]
-        ).map(([pose, label]) => (
-          <button key={pose} className={'sel-bar-btn' + (h.pose === pose ? ' on' : '')} onClick={() => setH(pose)}>
-            {label}
+        <div className="selection-bar-scroll">
+          <span className="sel-bar-name">
+            {prof?.name} <em className="mono">{prof?.height}cm</em>
+          </span>
+          <span className="pill-sep" />
+          {(
+            [
+              ['stand', '서기'],
+              ['sit', '앉기'],
+              ['lie', '눕기'],
+            ] as [Pose, string][]
+          ).map(([pose, label]) => (
+            <button key={pose} className={'sel-bar-btn' + (h.pose === pose ? ' on' : '')} onClick={() => setH(pose)}>
+              {label}
+            </button>
+          ))}
+          <button className={'sel-bar-btn' + (nudgeOpen ? ' on' : '')} onClick={onToggleNudge} title="미세 이동 · 회전 패드">
+            <Move size={14} /> <span>미세</span>
           </button>
-        ))}
-        <span className="pill-sep" />
-        <button className={'sel-bar-btn' + (inspectorOpen ? ' on' : '')} onClick={onToggleInspector} title="속성 패널 열기/닫기">
-          <SlidersHorizontal size={14} />
-        </button>
-        <button className="sel-bar-btn danger" onClick={removeSelected} title="아바타 삭제">
-          <Trash2 size={14} />
-        </button>
+          <span className="pill-sep" />
+          <button className={'sel-bar-btn' + (inspectorOpen ? ' on' : '')} onClick={onToggleInspector} title="속성 패널 열기/닫기" aria-label="속성 패널">
+            <SlidersHorizontal size={14} />
+          </button>
+          <button className="sel-bar-btn danger" onClick={removeSelected} title="아바타 삭제" aria-label="아바타 삭제">
+            <Trash2 size={14} />
+          </button>
+        </div>
       </div>
     );
   }
@@ -705,20 +795,27 @@ function SelectionBar({ inspectorOpen, onToggleInspector }: { inspectorOpen: boo
     const allLocked = items.every((i) => i.locked);
     return (
       <div className="selection-bar" ref={barRef}>
-        <span className="sel-bar-name mono">{items.length}개 선택</span>
-        <span className="pill-sep" />
-        <button className="sel-bar-btn" onClick={duplicateSelected} title="복제 (Cmd+D)">
-          <Copy size={14} /> <span>복제</span>
-        </button>
-        <button className="sel-bar-btn" onClick={() => updateItems(selection, (x) => (x.locked = !allLocked))} title="고정 전환">
-          {allLocked ? <Unlock size={14} /> : <Lock size={14} />} <span>{allLocked ? '고정 해제' : '고정'}</span>
-        </button>
-        <button className={'sel-bar-btn' + (inspectorOpen ? ' on' : '')} onClick={onToggleInspector} title="속성 · 정렬 패널 열기/닫기">
-          <SlidersHorizontal size={14} /> <span>속성</span>
-        </button>
-        <button className="sel-bar-btn danger" onClick={removeSelected} title="삭제">
-          <Trash2 size={14} />
-        </button>
+        <div className="selection-bar-scroll">
+          <span className="sel-bar-name mono">{items.length}개 선택</span>
+          <span className="pill-sep" />
+          {!allLocked && (
+            <button className={'sel-bar-btn' + (nudgeOpen ? ' on' : '')} onClick={onToggleNudge} title="미세 이동 · 회전 패드">
+              <Move size={14} /> <span>미세</span>
+            </button>
+          )}
+          <button className="sel-bar-btn" onClick={duplicateSelected} title="복제 (Cmd+D)" aria-label="복제">
+            <Copy size={14} /> <span>복제</span>
+          </button>
+          <button className="sel-bar-btn" onClick={() => updateItems(selection, (x) => (x.locked = !allLocked))} title="고정 전환" aria-label="고정 전환">
+            {allLocked ? <Unlock size={14} /> : <Lock size={14} />} <span>{allLocked ? '고정 해제' : '고정'}</span>
+          </button>
+          <button className={'sel-bar-btn' + (inspectorOpen ? ' on' : '')} onClick={onToggleInspector} title="속성 · 정렬 패널 열기/닫기" aria-label="속성 패널">
+            <SlidersHorizontal size={14} /> <span>속성</span>
+          </button>
+          <button className="sel-bar-btn danger" onClick={removeSelected} title="삭제" aria-label="삭제">
+            <Trash2 size={14} />
+          </button>
+        </div>
       </div>
     );
   }
@@ -758,47 +855,69 @@ function SelectionBar({ inspectorOpen, onToggleInspector }: { inspectorOpen: boo
 
   return (
     <div className="selection-bar" ref={barRef}>
-      <span className="sel-bar-name" title={it.label || prod.name}>
-        {it.label || prod.name}
-      </span>
-      <span className="pill-sep" />
-      <button
-        className="sel-bar-btn"
-        disabled={it.locked}
-        onClick={() => updateItems([it.id], (x) => (x.rot = normDeg(x.rot - 90)))}
-        title="90° 회전 (R)"
-      >
-        <RotateCw size={14} /> <span>90°</span>
-      </button>
-      <button
-        className={'sel-bar-btn' + (it.mirror ? ' on' : '')}
-        disabled={it.locked}
-        onClick={() => updateItems([it.id], (x) => (x.mirror = !x.mirror))}
-        title="좌우 반전"
-      >
-        <FlipHorizontal size={14} />
-      </button>
-      {candidates.length > 0 && (
-        <button className={'sel-bar-btn' + (swapOpen ? ' on' : '')} onClick={() => setSwapOpen((x) => !x)} title="이 자리에 다른 판매 후보 교체">
-          <RefreshCw size={14} /> <span>교체</span>
+      <div className="selection-bar-scroll">
+        <span className="sel-bar-name" title={it.label || prod.name}>
+          {it.label || prod.name}
+        </span>
+        <span className="pill-sep" />
+        <button
+          className={'sel-bar-btn' + (nudgeOpen ? ' on' : '')}
+          disabled={it.locked}
+          onClick={onToggleNudge}
+          title="미세 이동 · 회전 · 높이 패드"
+          aria-label="미세 이동 패드"
+          aria-pressed={nudgeOpen}
+        >
+          <Move size={14} /> <span>미세</span>
         </button>
-      )}
-      <button className="sel-bar-btn" onClick={() => testWithHuman(it, prod)} title="사람 아바타로 사용 공간 확인">
-        <UserCheck size={14} /> <span>사람</span>
-      </button>
-      <span className="pill-sep" />
-      <button className={'sel-bar-btn' + (inspectorOpen ? ' on' : '')} onClick={onToggleInspector} title="속성 패널 열기/닫기">
-        <SlidersHorizontal size={14} />
-      </button>
-      <button className="sel-bar-btn" onClick={duplicateSelected} title="복제 (Cmd+D)">
-        <Copy size={14} />
-      </button>
-      <button className={'sel-bar-btn' + (it.locked ? ' on' : '')} onClick={() => updateItems([it.id], (x) => (x.locked = !x.locked))} title={it.locked ? '고정 풀기 (L)' : '고정 (L)'}>
-        {it.locked ? <Unlock size={14} /> : <Lock size={14} />}
-      </button>
-      <button className="sel-bar-btn danger" disabled={it.locked} onClick={removeSelected} title="삭제 (Delete)">
-        <Trash2 size={14} />
-      </button>
+        <button
+          className="sel-bar-btn"
+          disabled={it.locked}
+          onClick={() => updateItems([it.id], (x) => (x.rot = normDeg(x.rot - 90)))}
+          title="90° 회전 (R)"
+          aria-label="90도 회전"
+        >
+          <RotateCw size={14} /> <span>90°</span>
+        </button>
+        <button
+          className={'sel-bar-btn' + (it.mirror ? ' on' : '')}
+          disabled={it.locked}
+          onClick={() => updateItems([it.id], (x) => (x.mirror = !x.mirror))}
+          title="좌우 반전"
+          aria-label="좌우 반전"
+        >
+          <FlipHorizontal size={14} />
+        </button>
+        {candidates.length > 0 && (
+          <button
+            className={'sel-bar-btn' + (swapOpen ? ' on' : '')}
+            onClick={() => {
+              if (!swapOpen && nudgeOpen) onToggleNudge();
+              setSwapOpen((x) => !x);
+            }}
+            title="이 자리에 다른 판매 후보 교체"
+            aria-label="후보 교체"
+          >
+            <RefreshCw size={14} /> <span>교체</span>
+          </button>
+        )}
+        <button className="sel-bar-btn" onClick={() => testWithHuman(it, prod)} title="사람 아바타로 사용 공간 확인" aria-label="사람 체크">
+          <UserCheck size={14} /> <span>사람</span>
+        </button>
+        <span className="pill-sep" />
+        <button className={'sel-bar-btn' + (inspectorOpen ? ' on' : '')} onClick={onToggleInspector} title="속성 패널 열기/닫기" aria-label="속성 패널">
+          <SlidersHorizontal size={14} />
+        </button>
+        <button className="sel-bar-btn" onClick={duplicateSelected} title="복제 (Cmd+D)" aria-label="복제">
+          <Copy size={14} />
+        </button>
+        <button className={'sel-bar-btn' + (it.locked ? ' on' : '')} onClick={() => updateItems([it.id], (x) => (x.locked = !x.locked))} title={it.locked ? '고정 풀기 (L)' : '고정 (L)'} aria-label="고정 전환">
+          {it.locked ? <Unlock size={14} /> : <Lock size={14} />}
+        </button>
+        <button className="sel-bar-btn danger" disabled={it.locked} onClick={removeSelected} title="삭제 (Delete)" aria-label="삭제">
+          <Trash2 size={14} />
+        </button>
+      </div>
 
       {swapOpen && (
         <div className="hud-popover swap-popover">
@@ -824,7 +943,7 @@ function SelectionBar({ inspectorOpen, onToggleInspector }: { inspectorOpen: boo
 }
 
 // ------------------------------------------------------------------ compact bottom-right camera bar
-function CameraBar() {
+function CameraBar({ isMobile }: { isMobile: boolean }) {
   const view = useStore((s) => s.view);
   const setView = useStore((s) => s.setView);
   const measure = useStore((s) => s.measure);
@@ -842,27 +961,33 @@ function CameraBar() {
   };
 
   return (
-    <div className="camera-bar" ref={barRef}>
-      <button className={view === '3d' ? 'on' : ''} onClick={() => go('iso')} title="전체 3D 시점">
-        ISO
-      </button>
+    <div className={'camera-bar' + (presetOpen ? ' pop-open' : '')} ref={barRef}>
+      {!isMobile && (
+        <button className={view === '3d' ? 'on' : ''} onClick={() => go('iso')} title="전체 3D 시점">
+          ISO
+        </button>
+      )}
       <button className={view === 'top' ? 'on' : ''} onClick={() => setView(view === 'top' ? '3d' : 'top')} title="수직 탑뷰">
         탑뷰
       </button>
       <button className={presetOpen ? 'on' : ''} onClick={() => setPresetOpen((x) => !x)} title="시점 프리셋">
         시점 <ChevronDown size={11} />
       </button>
-      <span className="cam-sep" />
-      <button onClick={() => requestCamera('zoom', { f: 0.8 })} title="확대" aria-label="확대">
-        <Plus size={13} />
-      </button>
-      <button onClick={() => requestCamera('zoom', { f: 1.25 })} title="축소" aria-label="축소">
-        <Minus size={13} />
-      </button>
+      {!isMobile && (
+        <>
+          <span className="cam-sep" />
+          <button onClick={() => requestCamera('zoom', { f: 0.8 })} title="확대" aria-label="확대">
+            <Plus size={13} />
+          </button>
+          <button onClick={() => requestCamera('zoom', { f: 1.25 })} title="축소" aria-label="축소">
+            <Minus size={13} />
+          </button>
+        </>
+      )}
       <span className="cam-sep" />
       <button
         className={measure ? 'accent' : ''}
-        title="줄자 (M) — 두 점을 클릭해 길이 재기"
+        title="줄자 (M) — 두 점을 찍어 길이 재기"
         aria-label="줄자"
         onClick={() => {
           useStore.setState({ measure: !measure, placing: null, placingPerson: null });
@@ -884,17 +1009,31 @@ function CameraBar() {
             <button className="popover-item" onClick={() => go('entry')}>현관 → 거실</button>
             <button className="popover-item" onClick={() => go('desk')}>책상 · 붙박이장</button>
           </div>
+          {isMobile && (
+            <>
+              <div className="hud-sep" />
+              <div className="seg-grid-2">
+                <button className="btn-xs" onClick={() => requestCamera('zoom', { f: 0.8 })}>
+                  <Plus size={12} /> 확대
+                </button>
+                <button className="btn-xs" onClick={() => requestCamera('zoom', { f: 1.25 })}>
+                  <Minus size={12} /> 축소
+                </button>
+              </div>
+            </>
+          )}
         </div>
       )}
     </div>
   );
 }
 
-function PlaceHint() {
+function PlaceHint({ isMobile }: { isMobile: boolean }) {
   const placing = useStore((s) => s.placing);
   const placingPerson = useStore((s) => s.placingPerson);
   const measure = useStore((s) => s.measure);
   const measures = useScene((s) => s.measures);
+  const measureStart = useScene((s) => s.measureStart);
   const stackOn = useScene((s) => s.stackOn);
   const dragging = useScene((s) => s.dragging);
   const project = useStore((s) => s.project)!;
@@ -904,7 +1043,7 @@ function PlaceHint() {
     return (
       <div className="place-hint">
         <Crosshair size={13} />
-        {`${stackOn} 위에 올림 · Alt 누른 채 끌면 높이 그대로`}
+        <span>{isMobile ? `${stackOn} 위에 올림` : `${stackOn} 위에 올림 · Alt 누른 채 끌면 높이 그대로`}</span>
       </div>
     );
   }
@@ -912,19 +1051,33 @@ function PlaceHint() {
   return (
     <div className="place-hint">
       <Crosshair size={13} />
-      {placing && (stackOn ? `${name} — ${stackOn} 위에 놓기 · 클릭 · Alt 바닥에 놓기 · R 회전` : `${name} — 놓을 곳 클릭 · R 회전 · Shift+클릭 연속 배치`)}
-      {placingPerson && '사람을 세울 곳을 클릭'}
-      {measure && '두 점을 클릭해 거리 측정'}
-      {measure && measures.length > 0 && <button onClick={() => useScene.getState().set({ measures: [] })}>지우기</button>}
-      <button
-        onClick={() => {
-          useStore.getState().cancelPlacing();
-          useStore.setState({ measure: false });
-          useScene.getState().set({ measureStart: null });
-        }}
-      >
-        취소 (Esc)
-      </button>
+      <span>
+        {placing &&
+          (isMobile
+            ? `${name} — 놓을 곳을 탭하세요`
+            : stackOn
+              ? `${name} — ${stackOn} 위에 놓기 · 클릭 · Alt 바닥에 놓기 · R 회전`
+              : `${name} — 놓을 곳 클릭 · R 회전 · Shift+클릭 연속 배치`)}
+        {placingPerson && (isMobile ? '사람을 세울 곳을 탭하세요' : '사람을 세울 곳을 클릭')}
+        {measure &&
+          (isMobile
+            ? measureStart
+              ? '끝 지점을 탭해 거리 측정'
+              : '시작 지점을 탭해 거리 측정'
+            : '두 점을 클릭해 거리 측정')}
+      </span>
+      <span className="place-hint-acts">
+        {measure && measures.length > 0 && <button onClick={() => useScene.getState().set({ measures: [] })}>지우기</button>}
+        <button
+          onClick={() => {
+            useStore.getState().cancelPlacing();
+            useStore.setState({ measure: false });
+            useScene.getState().set({ measureStart: null, measureHover: null });
+          }}
+        >
+          {isMobile ? '완료' : '취소 (Esc)'}
+        </button>
+      </span>
     </div>
   );
 }
@@ -948,7 +1101,7 @@ function HeatLegend() {
   );
 }
 
-function PovHud() {
+function PovHud({ isMobile }: { isMobile: boolean }) {
   const project = useStore((s) => s.project)!;
   const setView = useStore((s) => s.setView);
   const pose = useScene((s) => s.walkPose);
@@ -964,19 +1117,21 @@ function PovHud() {
           1인칭 눈높이 · {prof.height}cm ({pose === 'sit' ? '착석' : pose === 'lie' ? '와식' : '보행'} {Math.round(eye ?? a.eyeH)}cm)
         </span>
       </div>
-      <div className="pov-hud-sub">드래그 둘러보기 · 바닥 클릭 이동 · 소파/침대 클릭 앉기·눕기 · WASD</div>
+      <div className="pov-hud-sub">
+        {isMobile ? '조이스틱 이동 · 화면 드래그 둘러보기 · 소파/침대 탭' : '드래그 둘러보기 · 바닥 클릭 이동 · 소파/침대 클릭 앉기·눕기 · WASD'}
+      </div>
       <div className="pov-hud-btns">
         <button className={pose === 'stand' ? 'on' : ''} onClick={() => set({ walkPose: 'stand' })}>
-          서서 걷기
+          {isMobile ? '서기' : '서서 걷기'}
         </button>
         <button className={pose === 'sit' ? 'on' : ''} onClick={() => set({ walkPose: 'sit', walkSurface: 45, walkTarget: null })}>
-          앉은 눈높이
+          {isMobile ? '앉기' : '앉은 눈높이'}
         </button>
         <button className={pose === 'lie' ? 'on' : ''} onClick={() => set({ walkPose: 'lie', walkSurface: 42, walkTarget: null })}>
-          누운 눈높이
+          {isMobile ? '눕기' : '누운 눈높이'}
         </button>
         <button className="exit-pov" onClick={() => setView('3d')}>
-          나가기 (Esc)
+          {isMobile ? '나가기' : '나가기 (Esc)'}
         </button>
       </div>
     </div>
@@ -1008,7 +1163,15 @@ function ShotModal() {
   );
 }
 
-function Help({ onClose }: { onClose: () => void }) {
+function Help({ onClose, isMobile }: { onClose: () => void; isMobile: boolean }) {
+  const touchGuide: [string, string][] = [
+    ['가구 1번 탭 → 드래그', '선택 후 이동 · 파란 회전 원으로 각도 조절'],
+    ['한 손가락 드래그', '3D 시점 회전 · 2D 평면 이동 (미선택 가구는 건드리지 않음)'],
+    ['두 손가락 핀치', '3D / 2D 확대·축소 및 화면 이동'],
+    ['선택 바 「미세」 버튼', '1·5·10cm 이동, ±15° 회전, 높이 ±5cm, 벽 밀착, 스냅 전환'],
+    ['1인칭 모드', '왼쪽 조이스틱으로 이동 · 화면 드래그로 둘러보기 · 바닥/소파/침대 탭'],
+    ['하단 시트 상단 바', '위·아래로 끌어 크기 조절(반/전체) 또는 닫기'],
+  ];
   const shortcuts: [string, string][] = [
     ['클릭 → 드래그 / 파란 고리', '가구 선택 후 이동 · 회전 (벽 자동 밀착, Alt 스냅 해제)'],
     ['책상·수납장 위로 끌기', '위에 올리기 — 책상을 옮기면 위의 물건도 함께 (Alt: 높이 그대로 · 아래로 밀어 넣기)'],
@@ -1024,10 +1187,26 @@ function Help({ onClose }: { onClose: () => void }) {
     ['Cmd+Z / Cmd+Shift+Z', '되돌리기 / 다시 실행'],
     ['Esc', '선택·배치·줄자·1인칭 해제'],
   ];
+  const primary = isMobile ? touchGuide : shortcuts;
+  const secondary = isMobile ? shortcuts : touchGuide;
   return (
-    <Modal title="조작 및 단축키" sub="2ndhome Studio" onClose={onClose}>
+    <Modal title="조작 가이드 및 단축키" sub="2ndhome Studio" onClose={onClose}>
+      <div className="insp-label" style={{ marginBottom: 6 }}>
+        {isMobile ? '터치 · 모바일 조작' : '마우스 · 키보드 단축키'}
+      </div>
       <div className="shortcut-list">
-        {shortcuts.map(([k, desc]) => (
+        {primary.map(([k, desc]) => (
+          <div key={k} className="shortcut-row">
+            <kbd className="mono">{k}</kbd>
+            <span>{desc}</span>
+          </div>
+        ))}
+      </div>
+      <div className="insp-label" style={{ marginTop: 16, marginBottom: 6 }}>
+        {isMobile ? '키보드 단축키 (데스크톱)' : '터치 · 모바일 조작'}
+      </div>
+      <div className="shortcut-list">
+        {secondary.map(([k, desc]) => (
           <div key={k} className="shortcut-row">
             <kbd className="mono">{k}</kbd>
             <span>{desc}</span>

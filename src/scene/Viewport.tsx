@@ -11,13 +11,14 @@ import { setLampGlow } from '../lib/materials';
 import { effectiveItemDims, snapFloorItem } from '../lib/snap';
 import { canStack, hostBodies, pickSupport, stackDragContext, type StackDrag } from '../lib/stack';
 import { stagePalette } from '../lib/theme';
+import { dragThreshold, isTouchOnlyDevice, tapThreshold } from '../lib/touch';
 import { resolveParams } from '../models';
 import { buildPerson } from '../models/person';
 import { activeVersion, getProduct, useStore } from '../store/store';
 import type { PlacedItem, PlacedPerson, Product, Project, RefItem, Vec2, Version } from '../types';
 import { Footprint, ItemModel, OutlineBox } from './ItemMesh';
 import { Room3D } from './Room3D';
-import { useScene } from './sceneState';
+import { camForward, useScene, walkJoy } from './sceneState';
 
 const S = 0.01; // cm → m
 
@@ -172,6 +173,8 @@ function TopControls({ initialTarget }: { initialTarget: [number, number, number
   const dragging = useScene((s) => s.dragging);
   const ctrlRef = useRef<{ target: THREE.Vector3; update: () => void } | null>(null);
   useEffect(() => {
+    camForward.x = 0;
+    camForward.z = -1;
     if (ctrlRef.current) {
       ctrlRef.current.target.set(initialTarget[0], initialTarget[1], initialTarget[2]);
       ctrlRef.current.update();
@@ -196,17 +199,29 @@ function PerspControls({ projectId, initialTarget }: { projectId: string; initia
   const dragging = useScene((s) => s.dragging);
   const ctrlRef = useRef<{ target: THREE.Vector3; update: () => void } | null>(null);
   const lastRef = useRef<{ pos: [number, number, number]; target: [number, number, number] } | null>(null);
+  const fwdTmp = useMemo(() => new THREE.Vector3(), []);
+
+  const syncForward = () => {
+    if (!(cam as THREE.PerspectiveCamera).isPerspectiveCamera || (cam as THREE.PerspectiveCamera).fov === 70) return;
+    cam.getWorldDirection(fwdTmp);
+    if (Math.hypot(fwdTmp.x, fwdTmp.z) > 0.001) {
+      camForward.x = fwdTmp.x;
+      camForward.z = fwdTmp.z;
+    }
+  };
 
   useEffect(() => {
     if (ctrlRef.current) {
       ctrlRef.current.target.set(initialTarget[0], initialTarget[1], initialTarget[2]);
       ctrlRef.current.update();
+      syncForward();
     }
   }, [initialTarget]);
 
   const snapshot = () => {
     const c = ctrlRef.current;
     if (!c || !(cam as THREE.PerspectiveCamera).isPerspectiveCamera || (cam as THREE.PerspectiveCamera).fov === 70) return;
+    syncForward();
     lastRef.current = {
       pos: [cam.position.x, cam.position.y, cam.position.z],
       target: [c.target.x, c.target.y, c.target.z],
@@ -285,7 +300,11 @@ function WalkCamera({ project }: { project: Project }) {
     }
     const saved = useScene.getState().walkPos;
     st.current = { ...st.current, x: saved?.x ?? x, z: saved?.z ?? z, yaw: saved?.yaw ?? yaw, inited: true, stuckTime: 0 };
-    return () => setScene({ walkTarget: null });
+    return () => {
+      walkJoy.fx = 0;
+      walkJoy.fz = 0;
+      setScene({ walkTarget: null });
+    };
   }, [project.id]);
 
   useEffect(
@@ -313,36 +332,44 @@ function WalkCamera({ project }: { project: Project }) {
       if (e.code === 'KeyC') st.current.sit = !st.current.sit;
     };
     const up = (e: KeyboardEvent) => (keys.current[e.code] = false);
-    let pointerActive = false;
+    let lookPointerId: number | null = null;
+    let lookPointerType = 'mouse';
     let movedDrag = false;
     let sx = 0;
     let sy = 0;
     let lx = 0;
     let ly = 0;
     const pd = (e: PointerEvent) => {
-      if (e.button !== 0) return;
-      pointerActive = true;
+      if (e.button !== 0 || lookPointerId !== null) return;
+      lookPointerId = e.pointerId;
+      lookPointerType = e.pointerType;
       movedDrag = false;
       sx = lx = e.clientX;
       sy = ly = e.clientY;
     };
     const pm = (e: PointerEvent) => {
-      if (!pointerActive) return;
-      if (!movedDrag && Math.hypot(e.clientX - sx, e.clientY - sy) >= 5) {
+      if (lookPointerId !== e.pointerId) return;
+      if (!movedDrag && Math.hypot(e.clientX - sx, e.clientY - sy) >= tapThreshold(lookPointerType)) {
         movedDrag = true;
       }
       if (movedDrag) {
-        st.current.yaw -= (e.clientX - lx) * 0.004;
-        st.current.pitch = Math.max(-1.2, Math.min(1.2, st.current.pitch - (e.clientY - ly) * 0.004));
+        const sens = lookPointerType === 'touch' ? 0.0052 : 0.004;
+        st.current.yaw -= (e.clientX - lx) * sens;
+        st.current.pitch = Math.max(-1.2, Math.min(1.2, st.current.pitch - (e.clientY - ly) * sens));
       }
       lx = e.clientX;
       ly = e.clientY;
     };
+    const pc = (e: PointerEvent) => {
+      if (lookPointerId !== e.pointerId) return;
+      lookPointerId = null;
+      movedDrag = false;
+    };
     const pu = (e: PointerEvent) => {
-      if (!pointerActive) return;
-      pointerActive = false;
+      if (lookPointerId !== e.pointerId) return;
+      lookPointerId = null;
       if (movedDrag || e.button !== 0 || !camRef.current) return;
-      // Quick click in 1st-person mode: sit/lie on clicked sofa/chair/bed, or walk to clicked floor spot
+      // Quick click/tap in 1st-person mode: sit/lie on tapped sofa/chair/bed, or walk to tapped floor spot
       const r = gl.domElement.getBoundingClientRect();
       ndc.set(((e.clientX - r.left) / r.width) * 2 - 1, -((e.clientY - r.top) / r.height) * 2 + 1);
       ray.setFromCamera(ndc, camRef.current);
@@ -410,12 +437,14 @@ function WalkCamera({ project }: { project: Project }) {
     gl.domElement.addEventListener('pointerdown', pd);
     window.addEventListener('pointermove', pm);
     window.addEventListener('pointerup', pu);
+    window.addEventListener('pointercancel', pc);
     return () => {
       window.removeEventListener('keydown', down);
       window.removeEventListener('keyup', up);
       gl.domElement.removeEventListener('pointerdown', pd);
       window.removeEventListener('pointermove', pm);
       window.removeEventListener('pointerup', pu);
+      window.removeEventListener('pointercancel', pc);
     };
   }, [gl, scene]);
 
@@ -440,6 +469,22 @@ function WalkCamera({ project }: { project: Project }) {
     if (k.KeyD) fx += 1;
     if (k.ArrowLeft) s.yaw += 1.6 * stepDt;
     if (k.ArrowRight) s.yaw -= 1.6 * stepDt;
+
+    if (Math.hypot(walkJoy.fx, walkJoy.fz) > 0.01) {
+      fx += walkJoy.fx;
+      fz += walkJoy.fz;
+      const curScene = useScene.getState();
+      if (curScene.walkTarget) setScene({ walkTarget: null });
+      if (curScene.walkPose !== 'stand') {
+        s.sit = false;
+        setScene({ walkPose: 'stand' });
+      }
+    }
+    const moveMag = Math.hypot(fx, fz);
+    if (moveMag > 1) {
+      fx /= moveMag;
+      fz /= moveMag;
+    }
 
     const r = a.shoulderW / 2;
     const tryMove = (nx: number, nz: number) => {
@@ -556,6 +601,8 @@ function WalkTargetMarker() {
 // ------------------------------------------------------------------ interaction
 interface DragState {
   kind: 'move' | 'rotate';
+  pointerId: number;
+  pointerType: string;
   ids: string[];
   start: Map<string, { x: number; z: number; y: number; rot: number }>;
   startScreen: [number, number];
@@ -574,6 +621,8 @@ interface PendingClick {
   ids: string[];
   sx: number;
   sy: number;
+  pointerId: number;
+  pointerType: string;
 }
 
 function useRaycastHelpers() {
@@ -624,6 +673,7 @@ function Interaction({ project }: { project: Project; version: Version }) {
   const { setRay, planeHit, objectsHit } = useRaycastHelpers();
   const drag = useRef<DragState | null>(null);
   const pendingClick = useRef<PendingClick | null>(null);
+  const activePointers = useRef(new Set<number>());
   const setScene = useScene((s) => s.set);
 
   const wallPlace = (dims: { w: number; d: number; h: number }) => {
@@ -661,7 +711,31 @@ function Interaction({ project }: { project: Project; version: Version }) {
     let rafId = 0;
     let latestEvent: PointerEvent | null = null;
 
+    const releaseDrag = () => {
+      if (rafId) {
+        cancelAnimationFrame(rafId);
+        rafId = 0;
+        latestEvent = null;
+      }
+      if (drag.current) {
+        drag.current = null;
+        if (controlsRef.current) controlsRef.current.enabled = true;
+        setScene({ dragging: false, guides: [], rotating: null, stackOn: null });
+        el.style.cursor = '';
+      }
+    };
+
+    const onCanvasDown = (e: PointerEvent) => {
+      activePointers.current.add(e.pointerId);
+      // Multi-touch (e.g. pinch-to-zoom / two-finger pan): yield immediately to OrbitControls
+      if (activePointers.current.size >= 2) {
+        pendingClick.current = null;
+        releaseDrag();
+      }
+    };
+
     const processMove = (e: PointerEvent) => {
+      if (activePointers.current.size >= 2) return;
       const s = useStore.getState();
       if (s.view === 'walk') return;
       setRay(e);
@@ -706,6 +780,7 @@ function Interaction({ project }: { project: Project; version: Version }) {
       }
 
       if (s.measure) {
+        if (e.pointerType === 'touch') return;
         el.style.cursor = 'crosshair';
         const hit = objectsHit((o) => o.type === 'Mesh' && !o.userData?.ui);
         if (hit) setScene({ measureHover: [hit.point.x / S, hit.point.y / S, hit.point.z / S] });
@@ -713,11 +788,11 @@ function Interaction({ project }: { project: Project; version: Version }) {
       }
 
       const d = drag.current;
-      if (!d) return;
+      if (!d || d.pointerId !== e.pointerId) return;
 
-      // 4px deadzone before committing an Undo checkpoint or moving the object
+      // Deadzone before committing an Undo checkpoint or moving the object (wider on touch)
       if (!d.moved) {
-        if (Math.hypot(e.clientX - d.startScreen[0], e.clientY - d.startScreen[1]) < 4) return;
+        if (Math.hypot(e.clientX - d.startScreen[0], e.clientY - d.startScreen[1]) < dragThreshold(d.pointerType)) return;
         d.moved = true;
         s.checkpoint();
         setScene({ dragging: true });
@@ -867,6 +942,8 @@ function Interaction({ project }: { project: Project; version: Version }) {
     };
 
     const onMove = (e: PointerEvent) => {
+      if (activePointers.current.size >= 2) return;
+      if (drag.current && drag.current.pointerId !== e.pointerId) return;
       latestEvent = e;
       if (!rafId) {
         rafId = requestAnimationFrame(() => {
@@ -881,26 +958,19 @@ function Interaction({ project }: { project: Project; version: Version }) {
     };
 
     const onUp = (e: PointerEvent) => {
-      if (rafId) {
-        cancelAnimationFrame(rafId);
-        rafId = 0;
-        latestEvent = null;
-      }
-      // 2-step click-to-select for unselected items (allows orbiting when dragged instead of clicked)
+      activePointers.current.delete(e.pointerId);
+      // 2-step click/tap-to-select for unselected items (allows orbiting when dragged instead of tapped)
       const pc = pendingClick.current;
-      if (pc) {
+      if (pc && pc.pointerId === e.pointerId) {
         pendingClick.current = null;
-        if (Math.hypot(e.clientX - pc.sx, e.clientY - pc.sy) < 5) {
+        if (Math.hypot(e.clientX - pc.sx, e.clientY - pc.sy) < tapThreshold(pc.pointerType)) {
           useStore.getState().select(pc.ids);
         }
       }
 
       const d = drag.current;
-      if (d) {
-        drag.current = null;
-        if (controlsRef.current) controlsRef.current.enabled = true;
-        setScene({ dragging: false, guides: [], rotating: null, stackOn: null });
-        el.style.cursor = '';
+      if (d && d.pointerId === e.pointerId) {
+        releaseDrag();
         if (d.person && d.moved) {
           // snap a sitting / lying person onto a seat or bed under them
           const s = useStore.getState();
@@ -933,21 +1003,34 @@ function Interaction({ project }: { project: Project; version: Version }) {
       }
     };
 
+    const onCancel = (e: PointerEvent) => {
+      activePointers.current.delete(e.pointerId);
+      if (pendingClick.current?.pointerId === e.pointerId) pendingClick.current = null;
+      if (drag.current?.pointerId === e.pointerId) releaseDrag();
+    };
+
+    el.addEventListener('pointerdown', onCanvasDown, true);
     el.addEventListener('pointermove', onMove);
     window.addEventListener('pointerup', onUp);
+    window.addEventListener('pointercancel', onCancel);
     return () => {
-      if (rafId) cancelAnimationFrame(rafId);
+      activePointers.current.clear();
+      releaseDrag();
+      el.removeEventListener('pointerdown', onCanvasDown, true);
       el.removeEventListener('pointermove', onMove);
       window.removeEventListener('pointerup', onUp);
+      window.removeEventListener('pointercancel', onCancel);
     };
   }, [gl, project]);
 
   // start drag / click selection (called by items)
   useEffect(() => {
-    interactionApi.queueSelect = (ids, sx, sy) => {
-      pendingClick.current = { ids, sx, sy };
+    interactionApi.queueSelect = (ids, sx, sy, pointerId, pointerType) => {
+      if (activePointers.current.size >= 2) return;
+      pendingClick.current = { ids, sx, sy, pointerId, pointerType };
     };
     interactionApi.startMove = (e, id, isPerson) => {
+      if (activePointers.current.size >= 2) return;
       const s = useStore.getState();
       if (s.view === 'walk') return;
       const v = activeVersion(s.project)!;
@@ -977,6 +1060,8 @@ function Interaction({ project }: { project: Project; version: Version }) {
       const stack = item && s.project && movable.length === 1 && (mount === 'floor' || mount === 'surface') ? stackDragContext(v.items, movable, id, (pid) => getProduct(pid, s.project)) : null;
       drag.current = {
         kind: 'move',
+        pointerId: native.pointerId,
+        pointerType: native.pointerType,
         ids: movable,
         start,
         startScreen: [native.clientX, native.clientY],
@@ -992,6 +1077,7 @@ function Interaction({ project }: { project: Project; version: Version }) {
       if (controlsRef.current) controlsRef.current.enabled = false;
     };
     interactionApi.startRotate = (e, id) => {
+      if (activePointers.current.size >= 2) return;
       const s = useStore.getState();
       if (s.view === 'walk') return;
       const v = activeVersion(s.project)!;
@@ -1002,6 +1088,8 @@ function Interaction({ project }: { project: Project; version: Version }) {
       const p = planeHit(it.y) ?? [it.x, it.z + 1];
       drag.current = {
         kind: 'rotate',
+        pointerId: native.pointerId,
+        pointerType: native.pointerType,
         ids: [id],
         start: new Map([[id, { x: it.x, z: it.z, y: it.y, rot: it.rot }]]),
         startScreen: [native.clientX, native.clientY],
@@ -1021,7 +1109,7 @@ function Interaction({ project }: { project: Project; version: Version }) {
   // click on empty space / placing
   const onBgDown = (e: ThreeEvent<PointerEvent>) => {
     const s = useStore.getState();
-    if (e.button !== 0 || s.view === 'walk') return;
+    if (e.button !== 0 || s.view === 'walk' || activePointers.current.size >= 2) return;
     if (s.placing) {
       e.stopPropagation();
       const g = useScene.getState().ghost;
@@ -1042,9 +1130,17 @@ function Interaction({ project }: { project: Project; version: Version }) {
     if (s.measure) {
       e.stopPropagation();
       const st = useScene.getState();
-      const p: [number, number, number] = st.measureHover ?? [e.point.x / S, e.point.y / S, e.point.z / S];
-      if (!st.measureStart) setScene({ measureStart: p });
-      else setScene({ measures: [...st.measures, { a: st.measureStart, b: p }], measureStart: null });
+      const native = e.nativeEvent as PointerEvent;
+      let p: [number, number, number];
+      if (native.pointerType === 'touch') {
+        setRay(native);
+        const hit = objectsHit((o) => o.type === 'Mesh' && !o.userData?.ui);
+        p = hit ? [hit.point.x / S, hit.point.y / S, hit.point.z / S] : [e.point.x / S, e.point.y / S, e.point.z / S];
+      } else {
+        p = st.measureHover ?? [e.point.x / S, e.point.y / S, e.point.z / S];
+      }
+      if (!st.measureStart) setScene({ measureStart: p, measureHover: null });
+      else setScene({ measures: [...st.measures, { a: st.measureStart, b: p }], measureStart: null, measureHover: null });
       return;
     }
   };
@@ -1054,7 +1150,7 @@ function Interaction({ project }: { project: Project; version: Version }) {
 }
 
 export const interactionApi: {
-  queueSelect: (ids: string[], sx: number, sy: number) => void;
+  queueSelect: (ids: string[], sx: number, sy: number, pointerId: number, pointerType: string) => void;
   startMove: (e: ThreeEvent<PointerEvent>, id: string, isPerson: boolean) => void;
   startRotate: (e: ThreeEvent<PointerEvent>, id: string) => void;
   bgDown: (e: ThreeEvent<PointerEvent>) => void;
@@ -1107,11 +1203,11 @@ const ItemNode = memo(function ItemNode({
           s.select([it.id], true);
           return;
         }
-        // 2-step interaction: unselected items select on click & let drags orbit camera; already-selected items drag immediately (4px deadzone)
+        // 2-step interaction: unselected items select on click & let drags orbit camera; already-selected items drag immediately
         if (s.selection.includes(it.id)) {
           if (!it.locked) interactionApi.startMove(e, it.id, false);
         } else {
-          interactionApi.queueSelect(groupIds, native.clientX, native.clientY);
+          interactionApi.queueSelect(groupIds, native.clientX, native.clientY, native.pointerId, native.pointerType);
         }
       }}
     >
@@ -1196,7 +1292,7 @@ function PersonNode({ h, project, selected, busy, walk }: { h: PlacedPerson; pro
         if (s.selection.includes(h.id)) {
           interactionApi.startMove(e, h.id, true);
         } else {
-          interactionApi.queueSelect([h.id], native.clientX, native.clientY);
+          interactionApi.queueSelect([h.id], native.clientX, native.clientY, native.pointerId, native.pointerType);
         }
       }}
     >
@@ -1234,6 +1330,10 @@ function SelectionOverlay({ project, version }: { project: Project; version: Ver
   const sw = localToWorld(it.x, it.z, it.rot, dims.w / 2 + 14, 0);
   const handleX = Math.sin(deg2rad(it.rot)) * r;
   const handleZ = Math.cos(deg2rad(it.rot)) * r;
+  const touch = isTouchOnlyDevice();
+  const ringHitHalf = touch ? 13 : 6;
+  const knobR = touch ? 8 : 6;
+  const knobHitR = touch ? 18 : 11;
   return (
     <group>
       {/* rotation handle */}
@@ -1250,16 +1350,21 @@ function SelectionOverlay({ project, version }: { project: Project; version: Ver
               if (!useScene.getState().dragging) gl.domElement.style.cursor = '';
             }}
             onPointerDown={(e) => {
+              if (e.button !== 0) return;
               e.stopPropagation();
               interactionApi.startRotate(e, it.id);
             }}
           >
-            <ringGeometry args={[r - 5, r + 5, 64]} />
+            <ringGeometry args={[Math.max(4, r - ringHitHalf), r + ringHitHalf, 64]} />
             <meshBasicMaterial color={accent} transparent opacity={0.0} depthWrite={false} />
           </mesh>
           <mesh rotation={[-Math.PI / 2, 0, 0]} raycast={() => null}>
-            <ringGeometry args={[r - 0.8, r + 0.8, 64]} />
+            <ringGeometry args={[r - 0.9, r + 0.9, 64]} />
             <meshBasicMaterial color={accent} transparent opacity={0.62} depthWrite={false} />
+          </mesh>
+          <mesh position={[handleX, 0, handleZ]} raycast={() => null}>
+            <sphereGeometry args={[knobR, 16, 12]} />
+            <meshBasicMaterial color={accent} />
           </mesh>
           <mesh
             position={[handleX, 0, handleZ]}
@@ -1272,12 +1377,13 @@ function SelectionOverlay({ project, version }: { project: Project; version: Ver
               if (!useScene.getState().dragging) gl.domElement.style.cursor = '';
             }}
             onPointerDown={(e) => {
+              if (e.button !== 0) return;
               e.stopPropagation();
               interactionApi.startRotate(e, it.id);
             }}
           >
-            <sphereGeometry args={[6, 16, 12]} />
-            <meshBasicMaterial color={accent} />
+            <sphereGeometry args={[knobHitR, 12, 10]} />
+            <meshBasicMaterial color={accent} transparent opacity={0.0} depthWrite={false} />
           </mesh>
           {rotating?.id === it.id && (
             <Html position={[handleX, 16, handleZ]} center style={{ pointerEvents: 'none' }} zIndexRange={[30, 0]}>
@@ -1729,7 +1835,6 @@ function ShotTaker({ version }: { version: Version }) {
 }
 
 // ------------------------------------------------------------------ main
-const downPos = { x: 0, y: 0 };
 export function Viewport() {
   const project = useStore((s) => s.project);
   const view = useStore((s) => s.view);
@@ -1737,14 +1842,28 @@ export function Viewport() {
   const theme = useStore((s) => s.theme);
   const version = activeVersion(project);
   const issues = useMemo(() => (project && version ? computeIssues(project, version) : new Map()), [project?.plan, version, project?.customProducts]);
+  const downRef = useRef({ x: 0, y: 0, pointerType: 'mouse', pointers: new Set<number>(), hadMulti: false });
   if (!project || !version) return null;
   const { bg } = stagePalette(theme, version.finishes.hour);
   return (
     <div
       className="canvas-wrap"
       onPointerDownCapture={(e) => {
-        downPos.x = e.clientX;
-        downPos.y = e.clientY;
+        const d = downRef.current;
+        if (d.pointers.size === 0) {
+          d.x = e.clientX;
+          d.y = e.clientY;
+          d.pointerType = e.pointerType;
+          d.hadMulti = false;
+        }
+        d.pointers.add(e.pointerId);
+        if (d.pointers.size >= 2) d.hadMulti = true;
+      }}
+      onPointerUpCapture={(e) => {
+        downRef.current.pointers.delete(e.pointerId);
+      }}
+      onPointerCancelCapture={(e) => {
+        downRef.current.pointers.delete(e.pointerId);
       }}
     >
       <Canvas
@@ -1754,8 +1873,9 @@ export function Viewport() {
         gl={{ antialias: true, preserveDrawingBuffer: false }}
         onPointerMissed={(e) => {
           const s = useStore.getState();
-          const moved = Math.hypot(e.clientX - downPos.x, e.clientY - downPos.y) > 5;
-          if (e.button === 0 && !moved && s.view !== 'walk' && !s.placing && !s.placingPerson && !s.measure && !useScene.getState().dragging) s.select([]);
+          const d = downRef.current;
+          const moved = Math.hypot(e.clientX - d.x, e.clientY - d.y) > tapThreshold(d.pointerType);
+          if (e.button === 0 && !moved && !d.hadMulti && s.view !== 'walk' && !s.placing && !s.placingPerson && !s.measure && !useScene.getState().dragging) s.select([]);
         }}
         onContextMenu={(e) => e.preventDefault()}
       >

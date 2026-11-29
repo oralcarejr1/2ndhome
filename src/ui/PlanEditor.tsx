@@ -21,8 +21,9 @@ import { add, bboxOf, closestOnSeg, dist, localToWorld, mul, norm, normDeg, poly
 import { mirrorProject, type MirrorAxis } from '../lib/mirror';
 import { effectiveItemDims, snapFloorItem, type SnapGuide } from '../lib/snap';
 import { canStack, hostBodies, pickSupport, stackDragContext, type StackDrag } from '../lib/stack';
+import { computePinchViewBox, dragThreshold, tapThreshold } from '../lib/touch';
 import { useImageUrl } from '../scene/ItemMesh';
-import { useScene } from '../scene/sceneState';
+import { camForward, useScene } from '../scene/sceneState';
 import { compressImage, storeImage } from '../store/persistence';
 import { activeVersion, getProduct, useStore } from '../store/store';
 import type { Opening, OpeningType, Vec2, Wall } from '../types';
@@ -183,10 +184,12 @@ export function PlanEditor({
     setVb(saved ?? { x: bounds.minX - 80, y: bounds.minY - 80, w: bounds.maxX - bounds.minX + 160, h: bounds.maxY - bounds.minY + 160 });
   }, [project.id]);
 
-  // Persist 2D zoom/pan across 2D ↔ 3D switches
+  // Persist 2D zoom/pan across 2D ↔ 3D switches and align NudgePad with 2D North-up axes
   const vbRef = useRef(vb);
   vbRef.current = vb;
   useEffect(() => {
+    camForward.x = 0;
+    camForward.z = -1;
     return () => {
       const prev = useScene.getState().planVb;
       useScene.getState().set({ planVb: { ...prev, [project.id]: vbRef.current } });
@@ -224,11 +227,56 @@ export function PlanEditor({
     return out;
   };
 
-  const drag = useRef<null | { kind: string; id?: string; idx?: number; start: Vec2; orig: unknown; moved: boolean; stack?: StackDrag | null }>(null);
+  const drag = useRef<null | {
+    kind: string;
+    pointerId: number;
+    pointerType: string;
+    id?: string;
+    idx?: number;
+    start: Vec2;
+    startScreen: Vec2;
+    orig: unknown;
+    moved: boolean;
+    stack?: StackDrag | null;
+    deselectOnTap?: 'furn' | 'plan';
+    selectOnTap?: string[];
+  }>(null);
+  const pointersRef = useRef<Map<number, Vec2>>(new Map());
+  const pinchRef = useRef<null | {
+    ids: [number, number];
+    p1Start: Vec2;
+    p2Start: Vec2;
+    origVb: typeof vb;
+    aspect: number;
+  }>(null);
   const lookup = (pid: string) => getProduct(pid, project);
 
+  const clearDrag = () => {
+    if (drag.current?.moved) useScene.getState().set({ dragging: false, stackOn: null });
+    drag.current = null;
+    setGuides2d([]);
+    setRotReadout(null);
+  };
+
   const onDown = (e: React.PointerEvent) => {
-    (e.target as Element).setPointerCapture?.(e.pointerId);
+    svgRef.current?.setPointerCapture?.(e.pointerId);
+    pointersRef.current.set(e.pointerId, [e.clientX, e.clientY]);
+
+    // Two-finger pinch-zoom + pan in 2D view
+    if (pointersRef.current.size === 2) {
+      clearDrag();
+      const entries = [...pointersRef.current.entries()];
+      pinchRef.current = {
+        ids: [entries[0][0], entries[1][0]],
+        p1Start: [...entries[0][1]] as Vec2,
+        p2Start: [...entries[1][1]] as Vec2,
+        origVb: { ...vbRef.current },
+        aspect,
+      };
+      return;
+    }
+    if (pointersRef.current.size > 2) return;
+
     const p = toPlan(e);
     const st = useStore.getState();
 
@@ -256,6 +304,7 @@ export function PlanEditor({
     }
 
     const t = (e.target as Element).closest('[data-k]') as HTMLElement | null;
+    const screenPt: Vec2 = [e.clientX, e.clientY];
 
     // 2D Furniture Rotation Handle
     if (tool === 'furn' && t?.dataset.k === 'frot' && e.button === 0) {
@@ -263,7 +312,7 @@ export function PlanEditor({
       const it = v.items.find((i) => i.id === id);
       if (it && !it.locked) {
         const startAng = rad2deg(Math.atan2(p[0] - it.x, p[1] - it.z));
-        drag.current = { kind: 'frot', id, start: p, orig: { rot: it.rot, startAng, x: it.x, z: it.z }, moved: false };
+        drag.current = { kind: 'frot', pointerId: e.pointerId, pointerType: e.pointerType, id, start: p, startScreen: screenPt, orig: { rot: it.rot, startAng, x: it.x, z: it.z }, moved: false };
       }
       return;
     }
@@ -272,18 +321,41 @@ export function PlanEditor({
       const id = t.dataset.id!;
       const it = v.items.find((i) => i.id === id);
       const groupIds = it?.groupId && !e.shiftKey ? v.items.filter((i) => i.groupId === it.groupId).map((i) => i.id) : [id];
-      if (e.shiftKey) st.select([id], true);
-      else if (!st.selection.includes(id)) st.select(groupIds);
+      if (e.shiftKey) {
+        st.select([id], true);
+      } else if (e.pointerType === 'touch' && !st.selection.includes(id)) {
+        // 2-step touch on 2D floorplan: tap selects unselected item, dragging pans without accidentally moving furniture
+        drag.current = {
+          kind: 'pan',
+          pointerId: e.pointerId,
+          pointerType: e.pointerType,
+          start: screenPt,
+          startScreen: screenPt,
+          orig: { ...vb },
+          moved: false,
+          selectOnTap: groupIds,
+        };
+        return;
+      } else if (!st.selection.includes(id)) {
+        st.select(groupIds);
+      }
       const ids = (useStore.getState().selection.includes(id) ? useStore.getState().selection : groupIds).filter((x) => !v.items.find((i) => i.id === x)?.locked);
       const orig = new Map(ids.map((x) => [x, { ...(v.items.find((i) => i.id === x) ?? { x: 0, z: 0, rot: 0 }) }]));
       const stack = ids.length === 1 && ids[0] === id ? stackDragContext(v.items, ids, id, lookup) : null;
-      drag.current = { kind: 'furn', id, start: p, orig, moved: false, stack };
+      drag.current = { kind: 'furn', pointerId: e.pointerId, pointerType: e.pointerType, id, start: p, startScreen: screenPt, orig, moved: false, stack };
       return;
     }
     if (tool === 'pan' || e.button === 1 || ((tool === 'select' || tool === 'furn') && !t)) {
-      if (tool === 'furn' && !t) useStore.getState().select([]);
-      drag.current = { kind: 'pan', start: [e.clientX, e.clientY], orig: { ...vb }, moved: false };
-      if (tool === 'select' && !t) setSel(null);
+      drag.current = {
+        kind: 'pan',
+        pointerId: e.pointerId,
+        pointerType: e.pointerType,
+        start: screenPt,
+        startScreen: screenPt,
+        orig: { ...vb },
+        moved: false,
+        deselectOnTap: !t ? (tool === 'furn' ? 'furn' : tool === 'select' ? 'plan' : undefined) : undefined,
+      };
       return;
     }
     if (tool === 'wall' || tool === 'room') {
@@ -296,7 +368,7 @@ export function PlanEditor({
       let best: { w: Wall; t: number; d: number } | null = null;
       for (const w of plan.walls) {
         const c = closestOnSeg(p, w.a, w.b);
-        if (c.d < w.thickness / 2 + 15 * px && (!best || c.d < best.d)) best = { w, t: c.t, d: c.d };
+        if (c.d < w.thickness / 2 + (e.pointerType === 'touch' ? 28 : 15) * px && (!best || c.d < best.d)) best = { w, t: c.t, d: c.d };
       }
       if (!best) return notify('벽 위를 클릭하세요');
       const L = dist(best.w.a, best.w.b);
@@ -316,7 +388,7 @@ export function PlanEditor({
       if (next.length === 2) {
         setCalib(next);
         setTool('select');
-        notify('우측 속성 패널에 두 점 사이 실제 거리를 입력하세요');
+        notify('속성 패널에 두 점 사이 실제 거리를 입력하세요');
         return;
       }
       setCalib(next);
@@ -328,30 +400,44 @@ export function PlanEditor({
       if (k === 'wall') {
         setSel({ kind: 'wall', id });
         const w = plan.walls.find((x) => x.id === id)!;
-        drag.current = { kind: 'wall', id, start: p, orig: { a: [...w.a], b: [...w.b] }, moved: false };
+        drag.current = { kind: 'wall', pointerId: e.pointerId, pointerType: e.pointerType, id, start: p, startScreen: screenPt, orig: { a: [...w.a], b: [...w.b] }, moved: false };
       } else if (k === 'wend') {
         const [wid, end] = id.split('|');
         const w = plan.walls.find((x) => x.id === wid)!;
         const q = end === 'a' ? w.a : w.b;
         const links = plan.walls.flatMap((ww) => (['a', 'b'] as const).filter((en) => dist(ww[en], q) < 1).map((en) => ({ id: ww.id, en })));
-        drag.current = { kind: 'wend', start: p, orig: { links, q: [...q] }, moved: false };
+        drag.current = { kind: 'wend', pointerId: e.pointerId, pointerType: e.pointerType, start: p, startScreen: screenPt, orig: { links, q: [...q] }, moved: false };
         setSel({ kind: 'wall', id: wid });
       } else if (k === 'open') {
         setSel({ kind: 'opening', id });
-        drag.current = { kind: 'open', id, start: p, orig: null, moved: false };
+        drag.current = { kind: 'open', pointerId: e.pointerId, pointerType: e.pointerType, id, start: p, startScreen: screenPt, orig: null, moved: false };
       } else if (k === 'room') {
         setSel({ kind: 'room', id });
       } else if (k === 'rpt') {
         const [rid, idx] = id.split('|');
         setSel({ kind: 'room', id: rid });
-        drag.current = { kind: 'rpt', id: rid, idx: +idx, start: p, orig: null, moved: false };
+        drag.current = { kind: 'rpt', pointerId: e.pointerId, pointerType: e.pointerType, id: rid, idx: +idx, start: p, startScreen: screenPt, orig: null, moved: false };
       } else if (k === 'under') {
-        drag.current = { kind: 'under', start: p, orig: { x: plan.underlay!.x, y: plan.underlay!.y }, moved: false };
+        drag.current = { kind: 'under', pointerId: e.pointerId, pointerType: e.pointerType, start: p, startScreen: screenPt, orig: { x: plan.underlay!.x, y: plan.underlay!.y }, moved: false };
       }
     }
   };
 
   const onMove = (e: React.PointerEvent) => {
+    if (pointersRef.current.has(e.pointerId)) {
+      pointersRef.current.set(e.pointerId, [e.clientX, e.clientY]);
+    }
+    if (pinchRef.current) {
+      const [id1, id2] = pinchRef.current.ids;
+      const p1 = pointersRef.current.get(id1);
+      const p2 = pointersRef.current.get(id2);
+      const el = svgRef.current;
+      if (p1 && p2 && el) {
+        setVb(computePinchViewBox(pinchRef.current.origVb, pinchRef.current.aspect, el.getBoundingClientRect(), pinchRef.current.p1Start, pinchRef.current.p2Start, p1, p2));
+      }
+      return;
+    }
+
     const p = toPlan(e);
     const st = useStore.getState();
 
@@ -386,17 +472,23 @@ export function PlanEditor({
     }
 
     if (tool === 'wall' || tool === 'room') setHover(snapPt(p, draft[draft.length - 1], !e.altKey));
-    else setHover(p);
+    else if (e.pointerType !== 'touch') setHover(p);
+
     const d = drag.current;
-    if (!d) return;
+    if (!d || d.pointerId !== e.pointerId) return;
     if (d.kind === 'pan') {
+      const movedPx = Math.hypot(e.clientX - d.startScreen[0], e.clientY - d.startScreen[1]);
+      if (!d.moved) {
+        if (movedPx < dragThreshold(d.pointerType)) return;
+        d.moved = true;
+      }
       const o = d.orig as typeof vb;
       const r = svgRef.current!.getBoundingClientRect();
       setVb({ ...o, x: o.x - ((e.clientX - d.start[0]) / r.width) * o.w, y: o.y - ((e.clientY - d.start[1]) / r.height) * o.w * aspect });
       return;
     }
     if (!d.moved) {
-      if (dist(p, d.start) < 4 * px) return;
+      if (Math.hypot(e.clientX - d.startScreen[0], e.clientY - d.startScreen[1]) < dragThreshold(d.pointerType)) return;
       d.moved = true;
       useStore.getState().checkpoint();
       useScene.getState().set({ dragging: true });
@@ -528,11 +620,30 @@ export function PlanEditor({
     }
   };
 
-  const onUp = () => {
-    if (drag.current?.moved) useScene.getState().set({ dragging: false, stackOn: null });
-    drag.current = null;
-    setGuides2d([]);
-    setRotReadout(null);
+  const onUp = (e: React.PointerEvent) => {
+    pointersRef.current.delete(e.pointerId);
+    if (pinchRef.current) {
+      if (pointersRef.current.size < 2) pinchRef.current = null;
+      return;
+    }
+    const d = drag.current;
+    if (d && d.pointerId === e.pointerId) {
+      const isTap = !d.moved && Math.hypot(e.clientX - d.startScreen[0], e.clientY - d.startScreen[1]) < tapThreshold(d.pointerType);
+      if (isTap && d.selectOnTap) {
+        useStore.getState().select(d.selectOnTap);
+      } else if (isTap && d.deselectOnTap === 'furn') {
+        useStore.getState().select([]);
+      } else if (isTap && d.deselectOnTap === 'plan') {
+        setSel(null);
+      }
+      clearDrag();
+    }
+  };
+
+  const onCancel = (e: React.PointerEvent) => {
+    pointersRef.current.delete(e.pointerId);
+    if (pinchRef.current && pointersRef.current.size < 2) pinchRef.current = null;
+    if (drag.current?.pointerId === e.pointerId) clearDrag();
   };
 
   const finishWall = () => {
@@ -947,7 +1058,39 @@ export function PlanEditor({
             </div>
           </div>
 
-          {activeToolHint && <div className="plan-inline-hint">{activeToolHint}</div>}
+          {activeToolHint && (
+            <div className="plan-inline-hint">
+              <span>{activeToolHint}</span>
+              {(tool === 'wall' || tool === 'room') && draft.length > 0 && (
+                <span className="plan-hint-acts">
+                  <button type="button" onClick={() => setDraft((d) => d.slice(0, -1))}>
+                    점 취소
+                  </button>
+                  {((tool === 'wall' && draft.length >= 2) || (tool === 'room' && draft.length >= 3)) && (
+                    <button type="button" className="done" onClick={() => (tool === 'wall' ? finishWall() : finishRoom())}>
+                      완료
+                    </button>
+                  )}
+                  <button
+                    type="button"
+                    onClick={() => {
+                      setDraft([]);
+                      setTool('select');
+                    }}
+                  >
+                    취소
+                  </button>
+                </span>
+              )}
+              {tool === 'calib' && calib.length > 0 && (
+                <span className="plan-hint-acts">
+                  <button type="button" onClick={() => setCalib([])}>
+                    다시 찍기
+                  </button>
+                </span>
+              )}
+            </div>
+          )}
         </div>
 
         <svg
@@ -956,6 +1099,7 @@ export function PlanEditor({
           onPointerDown={onDown}
           onPointerMove={onMove}
           onPointerUp={onUp}
+          onPointerCancel={onCancel}
           onDoubleClick={() => {
             if (tool === 'wall') finishWall();
             if (tool === 'room') finishRoom();
@@ -1059,21 +1203,12 @@ export function PlanEditor({
             (() => {
               const it = singleSelFurn.it;
               const stemBase = localToWorld(it.x, it.z, it.rot, 0, singleSelFurn.d / 2);
-              const handlePt = localToWorld(it.x, it.z, it.rot, 0, singleSelFurn.d / 2 + Math.max(18, 22 * px));
+              const handlePt = localToWorld(it.x, it.z, it.rot, 0, singleSelFurn.d / 2 + Math.max(18, 26 * px));
               return (
                 <g>
                   <line x1={stemBase[0]} y1={stemBase[1]} x2={handlePt[0]} y2={handlePt[1]} stroke={P.accent} strokeWidth={1.6 * px} style={{ pointerEvents: 'none' }} />
-                  <circle
-                    data-k="frot"
-                    data-id={it.id}
-                    cx={handlePt[0]}
-                    cy={handlePt[1]}
-                    r={6.5 * px}
-                    fill={P.accent}
-                    stroke={P.handleFill}
-                    strokeWidth={2 * px}
-                    style={{ cursor: 'grab' }}
-                  />
+                  <circle cx={handlePt[0]} cy={handlePt[1]} r={7 * px} fill={P.accent} stroke={P.handleFill} strokeWidth={2 * px} style={{ pointerEvents: 'none' }} />
+                  <circle data-k="frot" data-id={it.id} cx={handlePt[0]} cy={handlePt[1]} r={22 * px} fill="transparent" style={{ cursor: 'grab' }} />
                   {rotReadout && (
                     <text
                       x={handlePt[0]}
@@ -1171,7 +1306,10 @@ export function PlanEditor({
                 )}
                 {on &&
                   (['a', 'b'] as const).map((en) => (
-                    <circle key={en} data-k="wend" data-id={`${w.id}|${en}`} cx={w[en][0]} cy={w[en][1]} r={7 * px} fill={P.handleFill} stroke={P.accent} strokeWidth={2 * px} style={{ cursor: 'grab' }} />
+                    <g key={en}>
+                      <circle cx={w[en][0]} cy={w[en][1]} r={7 * px} fill={P.handleFill} stroke={P.accent} strokeWidth={2 * px} style={{ pointerEvents: 'none' }} />
+                      <circle data-k="wend" data-id={`${w.id}|${en}`} cx={w[en][0]} cy={w[en][1]} r={22 * px} fill="transparent" style={{ cursor: 'grab' }} />
+                    </g>
                   ))}
               </g>
             );
@@ -1211,7 +1349,10 @@ export function PlanEditor({
           })}
           {selRoom &&
             selRoom.points.map((p, i) => (
-              <circle key={i} data-k="rpt" data-id={`${selRoom.id}|${i}`} cx={p[0]} cy={p[1]} r={6 * px} fill={P.handleFill} stroke={P.accent} strokeWidth={2 * px} style={{ cursor: 'grab' }} />
+              <g key={i}>
+                <circle cx={p[0]} cy={p[1]} r={6 * px} fill={P.handleFill} stroke={P.accent} strokeWidth={2 * px} style={{ pointerEvents: 'none' }} />
+                <circle data-k="rpt" data-id={`${selRoom.id}|${i}`} cx={p[0]} cy={p[1]} r={22 * px} fill="transparent" style={{ cursor: 'grab' }} />
+              </g>
             ))}
           {draft.length > 0 && (
             <polyline

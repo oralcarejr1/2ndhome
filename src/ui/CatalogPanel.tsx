@@ -5,6 +5,7 @@ import { PRODUCTS, productSearchUrl } from '../catalog/products';
 import { fmtWon } from '../lib/geometry';
 import { extractProductUrl } from '../lib/productImport';
 import { getThumb } from '../lib/thumbs';
+import { isTouchOnlyDevice } from '../lib/touch';
 import { useStore } from '../store/store';
 import type { CategoryId, Product } from '../types';
 import { beginPlace } from './actions';
@@ -68,7 +69,15 @@ const ORIGINS: { id: Origin; label: string }[] = [
 /** Shortlist tags carried by a home's own products (e.g. "○○ 후보") become catalog chips. */
 const isListTag = (t: string) => t.endsWith('후보');
 
-export function CatalogPanel({ onCustom }: { onCustom: (base?: Product, importUrl?: string) => void }) {
+export function CatalogPanel({
+  onCustom,
+  isMobile,
+  onPlaced,
+}: {
+  onCustom: (base?: Product, importUrl?: string) => void;
+  isMobile?: boolean;
+  onPlaced?: () => void;
+}) {
   const project = useStore((s) => s.project)!;
   const placing = useStore((s) => s.placing);
   const mutate = useStore((s) => s.mutate);
@@ -80,6 +89,12 @@ export function CatalogPanel({ onCustom }: { onCustom: (base?: Product, importUr
   const [showUrlForm, setShowUrlForm] = useState(false);
   const [pageUrl, setPageUrl] = useState('');
   const [urlError, setUrlError] = useState('');
+  const [focusedId, setFocusedId] = useState<string | null>(null);
+  const touchSafe = isMobile || isTouchOnlyDevice();
+  const handlePlace = (id: string) => {
+    beginPlace(id);
+    onPlaced?.();
+  };
   const all = useMemo(() => [...project.customProducts, ...PRODUCTS], [project.customProducts]);
   const brands = useMemo(() => Array.from(new Set(all.map((p) => p.brand))).sort((a, b) => a.localeCompare(b, 'ko')), [all]);
   const shortlist = project.shortlist;
@@ -261,13 +276,17 @@ export function CatalogPanel({ onCustom }: { onCustom: (base?: Product, importUr
         {list.map((p) => {
           const starred = shortlist.includes(p.id);
           const isPlacing = placing?.productId === p.id;
+          const isFocused = focusedId === p.id;
           const fullTitle = `${p.name} (${p.dims.w}×${p.dims.d}×H${p.dims.h}cm)${p.notes ? `\n${p.notes}` : ''}`;
           return (
             <div
               key={p.id}
-              className={'catalog-tile' + (isPlacing ? ' placing' : '')}
+              className={'catalog-tile' + (isPlacing ? ' placing' : '') + (isFocused ? ' focused' : '')}
               title={fullTitle}
-              onClick={() => beginPlace(p.id)}
+              onClick={() => {
+                if (touchSafe) setFocusedId((cur) => (cur === p.id ? null : p.id));
+                else handlePlace(p.id);
+              }}
             >
               <div className="catalog-tile-stage">
                 <Thumb p={p} />
@@ -291,7 +310,7 @@ export function CatalogPanel({ onCustom }: { onCustom: (base?: Product, importUr
                     className="tile-place-btn"
                     onClick={(e) => {
                       e.stopPropagation();
-                      beginPlace(p.id);
+                      handlePlace(p.id);
                     }}
                     title={isPlacing ? '배치 취소' : '배치하기 (클릭 후 원하는 위치에 놓기)'}
                   >
@@ -299,10 +318,10 @@ export function CatalogPanel({ onCustom }: { onCustom: (base?: Product, importUr
                   </button>
                   <div className="tile-mini-acts" onClick={(e) => e.stopPropagation()}>
                     <a className="tile-mini-btn" href={productSearchUrl(p)} target="_blank" rel="noreferrer" title="판매처 보기" aria-label="판매처 보기">
-                      <ExternalLink size={11} />
+                      <ExternalLink size={12} />
                     </a>
                     <button className="tile-mini-btn" title={p.custom ? '수정' : '치수·색 수정해 내 후보 만들기'} aria-label="수정" onClick={() => onCustom(p)}>
-                      <Pencil size={11} />
+                      <Pencil size={12} />
                     </button>
                     {p.custom && (
                       <button
@@ -316,7 +335,7 @@ export function CatalogPanel({ onCustom }: { onCustom: (base?: Product, importUr
                           notify('직접 등록한 후보가 삭제되었어요');
                         }}
                       >
-                        <Trash2 size={11} />
+                        <Trash2 size={12} />
                       </button>
                     )}
                   </div>
@@ -328,6 +347,7 @@ export function CatalogPanel({ onCustom }: { onCustom: (base?: Product, importUr
                 <div className="tile-specs mono">
                   <span>
                     {p.dims.w}×{p.dims.d}
+                    {isFocused ? `×H${p.dims.h}` : ''}
                   </span>
                   {p.price ? <span className="tile-price">{fmtWon(p.price)}</span> : null}
                 </div>
