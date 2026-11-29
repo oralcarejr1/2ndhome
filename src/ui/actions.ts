@@ -86,7 +86,8 @@ export function placeNow(productId: string) {
   const id = s.addItem(productId, x, z, { rot, y });
   useStore.setState({ placing: null });
   if (s.view === 'mood' || s.view === 'walk') s.setView('3d');
-  s.notify(`${prod.name} 배치됨 — 선택된 상태에서 드래그해 위치를 조절하세요`);
+  requestCamera('focus', { x, z });
+  s.notify(`${prod.name} 배치됨 — 드래그하거나 미세 이동으로 조절하세요`);
   return id;
 }
 
@@ -97,7 +98,7 @@ export function placeNow(productId: string) {
  */
 export function beginPlace(productId: string) {
   const s = useStore.getState();
-  const isTouchOnly = typeof window !== 'undefined' && window.matchMedia('(hover: none)').matches;
+  const isTouchOnly = typeof window !== 'undefined' && (window.matchMedia('(hover: none) and (pointer: coarse)').matches || window.matchMedia('(hover: none)').matches);
   if (isTouchOnly) {
     placeNow(productId);
     return;

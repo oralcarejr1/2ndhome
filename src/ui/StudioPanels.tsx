@@ -40,7 +40,7 @@ import { Confirm, dataUrlToBlob, download, Modal, Num } from './common';
 import { ergoReport, layoutTotals, scoreClass, useErgo, useLayoutTotals } from './ergo';
 
 // ------------------------------------------------------------------ 배치목록
-export function LayoutListPanel() {
+export function LayoutListPanel({ onFocusDone }: { onFocusDone?: () => void } = {}) {
   const project = useStore((s) => s.project)!;
   const v = activeVersion(project)!;
   const selection = useStore((s) => s.selection);
@@ -91,6 +91,7 @@ export function LayoutListPanel() {
         onClick={() => {
           select([it.id]);
           requestCamera('focus', { x: it.x, z: it.z });
+          onFocusDone?.();
         }}
       >
         <span className="color-dot" style={{ background: Object.values(it.mats ?? p?.mats ?? {})[0]?.color ?? '#999' }} />
@@ -198,7 +199,7 @@ const SCENARIOS: [Scenario, string, typeof DoorOpen][] = [
   ['wardrobe', '옷장 열기', Shirt],
 ];
 
-export function HumanPanel() {
+export function HumanPanel({ onFocusDone }: { onFocusDone?: () => void } = {}) {
   const project = useStore((s) => s.project)!;
   const v = activeVersion(project)!;
   const view = useStore((s) => s.view);
@@ -253,7 +254,13 @@ export function HumanPanel() {
           <Eye size={14} /> 1인칭 종료 → 3D 전체
         </button>
       ) : (
-        <button className="btn-primary full-width" onClick={() => setView('walk')}>
+        <button
+          className="btn-primary full-width"
+          onClick={() => {
+            setView('walk');
+            onFocusDone?.();
+          }}
+        >
           <Footprints size={14} /> 눈높이 {Math.round(a.eyeH)}cm로 1인칭 걷기
         </button>
       )}
@@ -328,7 +335,14 @@ export function HumanPanel() {
         <div className="insp-label">생활 시점 바로가기</div>
         <div className="scenario-grid">
           {SCENARIOS.map(([id, label, Icon]) => (
-            <button key={id} className="scenario-btn" onClick={() => runScenario(id)}>
+            <button
+              key={id}
+              className="scenario-btn"
+              onClick={() => {
+                runScenario(id);
+                onFocusDone?.();
+              }}
+            >
               <Icon size={13} strokeWidth={1.7} /> {label}
             </button>
           ))}
@@ -353,6 +367,7 @@ export function HumanPanel() {
                     select([it.id]);
                     if (view === 'walk') setView('3d');
                     requestCamera('focus', { x: it.x, z: it.z });
+                    onFocusDone?.();
                   }}
                 >
                   <span className={'spec-dot ' + tone} />
