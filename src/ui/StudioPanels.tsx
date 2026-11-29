@@ -15,7 +15,6 @@ import {
   Lock,
   MapPin,
   Plus,
-  Save,
   Shirt,
   Sofa,
   Trash2,
@@ -23,7 +22,7 @@ import {
   User,
   X,
 } from 'lucide-react';
-import { useMemo, useState } from 'react';
+import { useEffect, useMemo, useRef, useState } from 'react';
 import { catLabel } from '../catalog/categories';
 import { productSearchUrl } from '../catalog/products';
 import { computeIssues, resolveItems } from '../lib/analysis';
@@ -490,9 +489,12 @@ export function VersionsPanel({ onCompare }: { onCompare: () => void }) {
   const newProject = useStore((s) => s.newProject);
   const deleteProject = useStore((s) => s.deleteProject);
   const sync = useStore((s) => s.sync);
+  const saveState = useStore((s) => s.saveState);
+  const view = useStore((s) => s.view);
+  const syncNow = useStore((s) => s.syncNow);
   const logout = useStore((s) => s.logout);
   const syncError = useStore((s) => s.syncError);
-  const [showSave, setShowSave] = useState(false);
+  const [showClone, setShowClone] = useState(false);
   const [name, setName] = useState('');
   const [note, setNote] = useState('');
   const [importText, setImportText] = useState('');
@@ -500,22 +502,71 @@ export function VersionsPanel({ onCompare }: { onCompare: () => void }) {
   const [projName, setProjName] = useState('');
   const dragging = useScene((s) => s.dragging);
   const active = activeVersion(project)!;
+  const prevActiveRef = useRef({ id: active.id, updatedAt: active.updatedAt });
 
-  const save = () => {
+  // Refresh the open version's 3D thumbnail when opening the Versions tab or returning to 3D
+  useEffect(() => {
+    if (view !== '3d' || dragging) return;
+    const raf = requestAnimationFrame(() => useScene.getState().captureThumb?.());
+    return () => cancelAnimationFrame(raf);
+  }, [view]);
+
+  // Also refresh after edits made while the Versions tab stays open (debounced, never during drag)
+  useEffect(() => {
+    if (prevActiveRef.current.id !== active.id) {
+      prevActiveRef.current = { id: active.id, updatedAt: active.updatedAt };
+      return;
+    }
+    if (view !== '3d' || dragging) return;
+    if (prevActiveRef.current.updatedAt === active.updatedAt) return;
+    const t = setTimeout(() => {
+      prevActiveRef.current = { id: active.id, updatedAt: active.updatedAt };
+      useScene.getState().captureThumb?.();
+    }, 450);
+    return () => clearTimeout(t);
+  }, [active.id, active.updatedAt, dragging, view]);
+
+  const cloneCurrent = () => {
     const label = name.trim() || `배치 버전 ${project.versions.length + 1}`;
     newVersion(label);
     mutateVersion((v) => (v.notes = note.trim()), false);
     setName('');
     setNote('');
-    setShowSave(false);
-    notify(`'${label}' 버전이 저장되었어요`);
+    setShowClone(false);
+    notify(`'${label}' 버전으로 복제해 열었어요`);
   };
+
+  const quickClone = (v: Version) => {
+    const label = `${v.name} (복사본)`;
+    newVersion(label, v.id);
+    notify(`'${label}' 버전으로 복제해 열었어요`);
+  };
+
+  const activeSaveText =
+    saveState === 'saving'
+      ? '자동 저장 중…'
+      : saveState === 'error'
+        ? sync === 'server'
+          ? '동기화 대기'
+          : '저장 오류'
+        : '자동 저장됨';
+
+  const activeSaveTitle =
+    saveState === 'saving'
+      ? '현재 열려 있는 버전에 변경 내용을 자동 저장하고 있어요'
+      : saveState === 'error'
+        ? sync === 'server'
+          ? syncError
+            ? `${syncError} — 클릭해서 서버에 다시 저장`
+            : '이 기기에 보관됨 — 클릭해서 서버에 다시 저장'
+          : '저장하지 못했어요'
+        : `${syncText(sync).long} — 편집 내용이 이 버전에 바로 반영돼요`;
 
   return (
     <div className="panel-scroll">
       <div className="ver-top-actions">
-        <button className="btn-primary" style={{ flex: 1 }} onClick={() => setShowSave((x) => !x)}>
-          <Save size={13} /> 새 버전 저장
+        <button className="btn-primary" style={{ flex: 1 }} onClick={() => setShowClone((x) => !x)}>
+          <Copy size={13} /> 현재 배치 복제
         </button>
         {project.versions.length >= 2 && (
           <button
@@ -531,23 +582,33 @@ export function VersionsPanel({ onCompare }: { onCompare: () => void }) {
         )}
       </div>
 
-      {showSave && (
+      {showClone && (
         <div className="save-box">
-          <input type="text" placeholder="버전 이름 (예: 거실 개방형 안)" value={name} onChange={(e) => setName(e.target.value)} autoFocus onKeyDown={(e) => e.key === 'Enter' && save()} />
-          <input type="text" placeholder="메모 (선택)" value={note} onChange={(e) => setNote(e.target.value)} onKeyDown={(e) => e.key === 'Enter' && save()} />
+          <div className="save-box-hint">
+            열려 있는 <b>'{active.name}'</b> 배치를 복제해 새 버전으로 열어요.
+          </div>
+          <input type="text" placeholder="새 버전 이름 (예: 거실 개방형 안)" value={name} onChange={(e) => setName(e.target.value)} autoFocus onKeyDown={(e) => e.key === 'Enter' && cloneCurrent()} />
+          <input type="text" placeholder="메모 (선택)" value={note} onChange={(e) => setNote(e.target.value)} onKeyDown={(e) => e.key === 'Enter' && cloneCurrent()} />
           <div className="seg-grid-2">
-            <button className="btn-secondary" onClick={() => setShowSave(false)}>
+            <button className="btn-secondary" onClick={() => setShowClone(false)}>
               취소
             </button>
-            <button className="btn-primary" onClick={save}>
-              저장하기
+            <button className="btn-primary" onClick={cloneCurrent}>
+              복제해서 열기
             </button>
           </div>
         </div>
       )}
 
+      <div className="ver-autosave-note">
+        <span className={'sync-pip st-' + saveState} />
+        <span>
+          편집 내용은 열려 있는 버전에 <b>자동 저장</b>돼요. 원본을 남기고 다르게 시도하려면 먼저 복제하세요.
+        </span>
+      </div>
+
       <div className="list-group-head">
-        저장된 버전 ({project.versions.length}) · <span style={{ fontWeight: 400 }}>{syncText(sync).short}</span>
+        배치 버전 ({project.versions.length}) · <span style={{ fontWeight: 400 }}>{syncText(sync).short}</span>
       </div>
 
       <div className="versions-list">
@@ -559,9 +620,9 @@ export function VersionsPanel({ onCompare }: { onCompare: () => void }) {
             const m = isActive && dragging ? null : ergoReport(project, v);
             return (
               <div key={v.id} className={'version-card' + (isActive ? ' active' : '')}>
-                <div className="version-thumb" onClick={() => setActiveVersion(v.id)}>
+                <div className="version-thumb" onClick={() => !isActive && setActiveVersion(v.id)}>
                   {v.thumb ? <img src={v.thumb} alt={v.name} /> : <MiniPlan v={v} />}
-                  {isActive && <span className="ver-active-tag">열림</span>}
+                  {isActive && <span className="ver-active-tag">편집 중</span>}
                 </div>
                 <div className="version-body">
                   <div className="version-title-row">
@@ -583,34 +644,55 @@ export function VersionsPanel({ onCompare }: { onCompare: () => void }) {
                     {m && <span className={scoreClass(m.score)}>{m.score}점</span>}
                   </div>
                   <div className="version-actions">
-                    <button className="btn-xs primary" onClick={() => setActiveVersion(v.id)} disabled={isActive}>
-                      <FolderOpen size={11} /> {isActive ? '열려 있음' : '열기'}
-                    </button>
-                    {!isActive && (
-                      <button
-                        className="btn-xs"
-                        title="현재 배치로 이 버전 덮어쓰기"
-                        onClick={() => {
-                          useScene.getState().captureThumb?.();
-                          mutate((p) => {
-                            const t = p.versions.find((x) => x.id === v.id)!;
-                            const cur = p.versions.find((x) => x.id === p.activeVersionId)!;
-                            t.items = JSON.parse(JSON.stringify(cur.items));
-                            t.people = JSON.parse(JSON.stringify(cur.people));
-                            t.finishes = JSON.parse(JSON.stringify(cur.finishes));
-                            t.thumb = cur.thumb;
-                            t.updatedAt = Date.now();
-                          });
-                          notify('현재 배치로 덮어쓰기 저장됨');
-                        }}
-                      >
-                        <Check size={11} /> 덮어쓰기
-                      </button>
+                    {isActive ? (
+                      <>
+                        {saveState === 'error' && sync === 'server' ? (
+                          <button className="ver-save-pill st-error clickable" onClick={() => void syncNow()} title={activeSaveTitle}>
+                            <span className="sync-pip st-error" /> {activeSaveText}
+                          </button>
+                        ) : (
+                          <span className={'ver-save-pill st-' + saveState} title={activeSaveTitle}>
+                            <span className={'sync-pip st-' + saveState} /> {activeSaveText}
+                          </span>
+                        )}
+                        <button className="btn-xs" style={{ marginLeft: 'auto' }} title="현재 배치 복제해 새 버전 만들기" onClick={() => quickClone(v)}>
+                          <Copy size={11} /> 복제
+                        </button>
+                      </>
+                    ) : (
+                      <>
+                        <button className="btn-xs primary" onClick={() => setActiveVersion(v.id)}>
+                          <FolderOpen size={11} /> 열기
+                        </button>
+                        <Confirm
+                          className="btn-xs"
+                          title={`현재 '${active.name}' 배치로 '${v.name}' 덮어쓰기`}
+                          label={
+                            <>
+                              <Check size={11} /> 덮어쓰기
+                            </>
+                          }
+                          confirmLabel="현재 배치로 덮기"
+                          onConfirm={() => {
+                            useScene.getState().captureThumb?.();
+                            mutate((p) => {
+                              const t = p.versions.find((x) => x.id === v.id)!;
+                              const cur = p.versions.find((x) => x.id === p.activeVersionId)!;
+                              t.items = JSON.parse(JSON.stringify(cur.items));
+                              t.people = JSON.parse(JSON.stringify(cur.people));
+                              t.finishes = JSON.parse(JSON.stringify(cur.finishes));
+                              t.thumb = cur.thumb;
+                              t.updatedAt = Date.now();
+                            });
+                            notify(`'${v.name}' 버전을 현재 배치로 덮어썼어요`);
+                          }}
+                        />
+                        <button className="btn-xs" title="이 버전 복제해 새 버전 만들기" onClick={() => quickClone(v)}>
+                          <Copy size={11} />
+                        </button>
+                      </>
                     )}
-                    <button className="btn-xs" title="버전 복제" onClick={() => newVersion(v.name + ' (복사본)', v.id)}>
-                      <Copy size={11} />
-                    </button>
-                    {project.versions.length > 1 && <Confirm label={<Trash2 size={11} />} onConfirm={() => deleteVersion(v.id)} />}
+                    {project.versions.length > 1 && <Confirm label={<Trash2 size={11} />} title="버전 삭제" onConfirm={() => deleteVersion(v.id)} />}
                   </div>
                 </div>
               </div>
@@ -849,12 +931,13 @@ export function CompareModal({ onClose }: { onClose: () => void }) {
         </div>
         <button
           className="btn-secondary full-width"
+          disabled={v.id === project.activeVersionId}
           onClick={() => {
             setActiveVersion(v.id);
             onClose();
           }}
         >
-          <FolderOpen size={13} /> 이 버전 열기
+          <FolderOpen size={13} /> {v.id === project.activeVersionId ? '현재 편집 중' : '이 버전 열기'}
         </button>
       </div>
     );

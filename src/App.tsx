@@ -460,7 +460,7 @@ function Header({
 
         {verOpen && (
           <div className="popover-menu ver-popover">
-            <div className="popover-head">배치 버전 ({sortedVersions.length})</div>
+            <div className="popover-head">배치 버전 ({sortedVersions.length}) · 자동 저장</div>
             <div className="popover-list">
               {sortedVersions.map((ver) => {
                 const active = ver.id === v.id;
@@ -469,7 +469,7 @@ function Header({
                     key={ver.id}
                     className={'popover-item' + (active ? ' on' : '')}
                     onClick={() => {
-                      setActiveVersion(ver.id);
+                      if (!active) setActiveVersion(ver.id);
                       setVerOpen(false);
                     }}
                   >
@@ -487,7 +487,7 @@ function Header({
                   onVersions();
                 }}
               >
-                새 버전 저장 · 비교 관리…
+                버전 복제 · 비교 관리…
               </button>
             </div>
           </div>

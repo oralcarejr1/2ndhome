@@ -2648,6 +2648,35 @@ details.more[open] > summary {
   outline: none;
   border-color: var(--accent);
 }
+.save-box-hint {
+  font-size: 11px;
+  color: var(--ink-2);
+  line-height: 1.4;
+}
+.save-box-hint b {
+  color: var(--ink);
+  font-weight: 600;
+}
+.ver-autosave-note {
+  display: flex;
+  align-items: flex-start;
+  gap: 7px;
+  padding: 7px 9px;
+  margin-bottom: 10px;
+  border-radius: var(--radius);
+  border: 1px solid var(--border);
+  background: var(--surface-soft);
+  font-size: 11px;
+  line-height: 1.45;
+  color: var(--ink-2);
+}
+.ver-autosave-note .sync-pip {
+  margin-top: 5px;
+}
+.ver-autosave-note b {
+  color: var(--ink);
+  font-weight: 600;
+}
 
 .versions-list {
   display: flex;
@@ -2669,6 +2698,9 @@ details.more[open] > summary {
   cursor: pointer;
   overflow: hidden;
   background: var(--canvas);
+}
+.version-card.active .version-thumb {
+  cursor: default;
 }
 .version-thumb img {
   width: 100%;
@@ -2731,7 +2763,38 @@ details.more[open] > summary {
 }
 .version-actions {
   display: flex;
+  align-items: center;
+  flex-wrap: wrap;
   gap: 4px;
+}
+.ver-save-pill {
+  display: inline-flex;
+  align-items: center;
+  gap: 5px;
+  padding: 4px 8px;
+  border-radius: var(--radius);
+  border: 1px solid var(--good-border);
+  background: var(--good-bg);
+  color: var(--good);
+  font-size: 11px;
+  font-weight: 600;
+  line-height: 1.2;
+}
+.ver-save-pill.st-saving {
+  border-color: var(--warn-border);
+  background: var(--warn-bg);
+  color: var(--warn);
+}
+.ver-save-pill.st-error {
+  border-color: var(--bad-border);
+  background: var(--bad-bg);
+  color: var(--bad);
+}
+.ver-save-pill.clickable {
+  cursor: pointer;
+}
+.ver-save-pill.clickable:hover {
+  filter: brightness(1.06);
 }
 .util-btn-grid {
   display: grid;
@@ -4140,7 +4203,8 @@ textarea:focus-visible {
   .compare-selectors select,
   .paste-zone-sel,
   .mood-title-edit,
-  .mood-note-edit {
+  .mood-note-edit,
+  .save-box input {
     font-size: 16px;
   }
   .search-box {
@@ -4199,7 +4263,8 @@ textarea:focus-visible {
     width: 36px;
     height: 36px;
   }
-  .btn-xs {
+  .btn-xs,
+  .ver-save-pill {
     min-height: 32px;
     padding: 5px 10px;
   }
