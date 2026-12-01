@@ -94,7 +94,8 @@ Return ONLY a single valid JSON object with this schema (use null for any field 
     "seatH": number | null,     // seat height in cm (chairs/sofas)
     "round": boolean | null,    // round/circular top or body
     "mirror": boolean | null,   // has a built-in mirror
-    "legs": "none" | "wood" | "metal" | "hairpin" | null
+    "legs": "none" | "wood" | "metal" | "hairpin" | null,
+    "layout": "straight" | "L" | "U" | null  // top-view footprint seen in product photos: straight run (일자), L/corner (ㄱ자·코너), U (ㄷ자)
   }
 }
 CRITICAL RULES:
@@ -196,6 +197,7 @@ function cleanFeatures(raw: unknown): ShapeFeatures | undefined {
   if (typeof o.round === 'boolean') out.round = o.round;
   if (typeof o.mirror === 'boolean') out.mirror = o.mirror;
   if (o.legs === 'none' || o.legs === 'wood' || o.legs === 'metal' || o.legs === 'hairpin') out.legs = o.legs;
+  if (o.layout === 'straight' || o.layout === 'L' || o.layout === 'U') out.layout = o.layout;
   return Object.keys(out).length ? out : undefined;
 }
 

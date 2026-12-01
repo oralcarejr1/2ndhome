@@ -18,6 +18,8 @@ export interface ShapeFeatures {
   round?: boolean;
   mirror?: boolean;
   legs?: 'none' | 'wood' | 'metal' | 'hairpin';
+  /** top-view footprint: 일자 / ㄱ자·L자 / ㄷ자·U자 */
+  layout?: 'straight' | 'L' | 'U';
 }
 
 export interface ShapeResult {
@@ -61,6 +63,15 @@ function seatsFrom(t: string): number | undefined {
   const m = /(\d)\s*(?:~|\/|-)?\s*(?:\d\s*)?인(?:용|조)?/.exec(t);
   if (m) return clampInt(Number(m[1]), 1, 8);
   if (/1인\s*소파|싱글\s*소파/.test(t)) return 1;
+  return undefined;
+}
+
+/** Rack layout named in a product or option name ("ㄱ자 행거", "ㄷ자", "코너 행거", "일자형"). */
+export function rackLayoutFrom(t: string): string | undefined {
+  if (/ㄷ\s*[자형]|(?<![A-Za-z])[uU]\s*[자형]/.test(t)) return 'U';
+  if (/ㄴ\s*자/.test(t)) return 'cornerL';
+  if (/ㄱ\s*[자형]|(?<![A-Za-z])[lL]\s*[자형]|코너/.test(t)) return 'cornerR';
+  if (/일자형?\s*행거|일자형|(?<![A-Za-z])[iI]\s*자/.test(t)) return 'straight';
   return undefined;
 }
 
@@ -413,13 +424,18 @@ const KINDS: KindDef[] = [
   {
     id: 'hanger',
     re: /행거|옷걸이|드레스\s*룸|hanger|clothes\s*rack/gi,
-    build: ({ text }) => ({
-      category: 'shelf',
-      model: 'rack',
-      sub: '행거',
-      params: { style: has(text, /2단|이단|선반/) ? 'double' : has(text, /수납/) ? 'shelf' : 'single' },
-      typical: { w: 120, d: 45, h: 170 },
-    }),
+    build: ({ text, name, f }) => {
+      // the product name wins; then what AI saw in the photos; then option names
+      const fromAi = f.layout === 'L' ? 'cornerR' : f.layout;
+      const layout = rackLayoutFrom(name) ?? fromAi ?? rackLayoutFrom(text) ?? 'straight';
+      return {
+        category: 'shelf',
+        model: 'rack',
+        sub: layout === 'U' ? 'ㄷ자 행거' : layout === 'straight' ? '행거' : 'ㄱ자 행거',
+        params: { layout, style: has(text, /2단|이단|선반/) ? 'double' : has(text, /수납/) ? 'shelf' : 'single' },
+        typical: layout === 'U' ? { w: 200, d: 80, h: 170 } : layout === 'straight' ? { w: 120, d: 45, h: 170 } : { w: 150, d: 120, h: 170 },
+      };
+    },
   },
   {
     id: 'drawer',

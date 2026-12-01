@@ -1,5 +1,5 @@
 import type { ParamValue } from '../types';
-import { BED_SIZES, bedSizeCode, type Axis, type Dims, type ShapeResult } from './productShape.js';
+import { BED_SIZES, bedSizeCode, rackLayoutFrom, type Axis, type Dims, type ShapeResult } from './productShape.js';
 
 export interface ParsedOption {
   label: string;
@@ -84,6 +84,8 @@ export function parseOptionLabel(raw: string, shape?: ShapeResult, perCode?: Rec
   else if (isBed && /(?<!무)헤드/.test(label)) params.headT = 10;
   const tiers = /(\d{1,2})\s*단(?!\s*(?:높이|접이|폴딩|행거))/.exec(label);
   if (tiers && shape?.model === 'case' && shape.kind !== 'wardrobe') params.rows = Math.min(10, Number(tiers[1]));
+  const rackLayout = shape?.model === 'rack' ? rackLayoutFrom(label) : undefined;
+  if (rackLayout) params.layout = rackLayout;
   const seats = /(\d)\s*인/.exec(label);
   if (seats && shape?.model === 'sofa') params.seats = Number(seats[1]);
 

@@ -49,12 +49,18 @@ export function finalizeProduct(
 
   const preset = ctx.presetParams ?? {};
   const params = { ...fitParamsToDims({ ...shape, params: { ...shape.params, ...preset } }, dims), ...preset };
-  const options: ImportedProductOption[] | undefined = p.options?.map((o) => {
+  const full = p.options?.map((o) => {
     const own = o.params ?? parseOptionLabel(o.label, shape)?.params ?? {};
     // re-fit size-dependent parts (drawer columns, mattress size, door count) to this option
-    const fitted = fitParamsToDims({ ...shape, params: { ...params, ...own } }, { ...dims, ...(o.dims ?? {}) });
+    return { ...fitParamsToDims({ ...shape, params: { ...params, ...own } }, { ...dims, ...(o.dims ?? {}) }), ...own };
+  });
+  // Every option sets each key that any option changes, so picking one option after another
+  // (ㄷ자 → ㄱ자, 5단 → 3단) never keeps a value left over from the previous pick.
+  const changed = new Set<string>();
+  for (const f of full ?? []) for (const [k, v] of Object.entries(f)) if (params[k] !== v) changed.add(k);
+  const options: ImportedProductOption[] | undefined = p.options?.map((o, i) => {
     const diff: Record<string, ParamValue> = {};
-    for (const [k, v] of Object.entries({ ...fitted, ...own })) if (params[k] !== v) diff[k] = v;
+    for (const k of changed) if (full![i][k] !== undefined) diff[k] = full![i][k];
     return Object.keys(diff).length ? { ...o, params: diff } : o;
   });
 
