@@ -4,7 +4,18 @@ import { filePath, NotConfigured, storage, validId } from '../server/store.js';
 // POST /api/files      body = file bytes (content-type = its type) → { id }
 // GET  /api/files?id=X → the file (immutable; ids are never reused)
 const MAX_BYTES = 4_300_000;
+const IMMUTABLE_CACHE_SECONDS = 31_536_000;
 const SAFE_TYPES = /^(image\/(jpeg|png|webp|gif|avif|svg\+xml)|model\/[\w.+-]+|application\/(octet-stream|json)|text\/plain)$/;
+const enc = new TextEncoder();
+
+async function contentId(type: string, body: Uint8Array): Promise<string> {
+  const head = enc.encode(type + '\0');
+  const buf = new Uint8Array(head.byteLength + body.byteLength);
+  buf.set(head, 0);
+  buf.set(body, head.byteLength);
+  const digest = new Uint8Array(await crypto.subtle.digest('SHA-256', buf));
+  return 'f' + [...digest.slice(0, 16)].map((b) => b.toString(16).padStart(2, '0')).join('');
+}
 
 export default {
   async fetch(req: Request): Promise<Response> {
@@ -17,9 +28,10 @@ export default {
         if (body.byteLength > MAX_BYTES) return json({ error: 'too_large' }, 413);
         const t = (req.headers.get('content-type') ?? '').split(';')[0].trim().toLowerCase();
         const type = SAFE_TYPES.test(t) ? t : 'application/octet-stream';
-        const rnd = crypto.getRandomValues(new Uint8Array(12));
-        const id = 'f' + Date.now().toString(36) + [...rnd].map((b) => b.toString(16).padStart(2, '0')).join('');
-        await storage(req).write(filePath(id), body, type);
+        const s = storage(req);
+        const id = await contentId(type, body);
+        const p = filePath(id);
+        if (!(await s.stat(p))) await s.write(p, body, type, undefined, IMMUTABLE_CACHE_SECONDS);
         return json({ id });
       }
       if (req.method === 'GET') {

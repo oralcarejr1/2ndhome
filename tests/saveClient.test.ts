@@ -1,5 +1,6 @@
 import { afterEach, describe, expect, it, vi } from 'vitest';
 import { sampleProject } from '../src/catalog/seed';
+import { sameSyncContent } from '../src/store/merge';
 import { srvPut } from '../src/store/server';
 
 afterEach(() => vi.unstubAllGlobals());
@@ -30,5 +31,31 @@ describe('server save feedback', () => {
     }));
     fetch.mockResolvedValueOnce(new Response('{}', { status: 409 }));
     expect(await srvPut(project, 'revision')).toEqual({ ok: false, conflict: true });
+  });
+
+  it('sends x-index-skip only for existing projects when skipIndex is enabled', async () => {
+    const fetch = vi.fn().mockImplementation(() => Promise.resolve(new Response(JSON.stringify({ etag: 'next' }))));
+    vi.stubGlobal('fetch', fetch);
+    const project = sampleProject();
+
+    await srvPut(project, 'revision', { skipIndex: true });
+    expect(fetch.mock.calls[0][1].headers).toMatchObject({ 'x-base-etag': 'revision', 'x-index-skip': '1' });
+
+    await srvPut(project, 'none', { skipIndex: true });
+    expect(fetch.mock.calls[1][1].headers['x-index-skip']).toBeUndefined();
+  });
+
+  it('ignores view-only and thumbnail fields when checking whether a server PUT is needed', () => {
+    const a = sampleProject();
+    const b = JSON.parse(JSON.stringify(a));
+    b.updatedAt += 5000;
+    b.activeVersionId = 'other-version';
+    b.activeProfileId = 'other-profile';
+    b.versions[0].thumb = 'data:image/jpeg;base64,abc';
+    b.versions[0].updatedAt += 5000;
+    expect(sameSyncContent(a, b)).toBe(true);
+
+    b.versions[0].notes = '실제 수정';
+    expect(sameSyncContent(a, b)).toBe(false);
   });
 });

@@ -106,3 +106,10 @@ export function contentKey(p: Project) {
 export function sameContent(a: Project, b: Project) {
   return contentKey(a) === contentKey(b);
 }
+
+const SYNC_SKIP = new Set(['thumb', 'updatedAt', 'activeVersionId', 'activeProfileId']);
+/** Content equality for server sync: ignores timestamps, auto-thumbnails, and active view selection. */
+export function sameSyncContent(a: Project, b: Project) {
+  const norm = (p: Project) => JSON.stringify(p, (k, v) => (SYNC_SKIP.has(k) ? undefined : v));
+  return norm(a) === norm(b);
+}
