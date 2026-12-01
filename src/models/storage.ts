@@ -328,34 +328,119 @@ export const shelfDef: ModelDef = {
 
 // ---------------------------------------------------------------- Clothing rack (행거)
 const CLOTH = ['#2f3b4a', '#d8d2c6', '#7d8a6a', '#b36b4f', '#f3f1ec', '#3e3e3e', '#a7b8c7', '#c9b28d'];
+
+/** One straight run of a rack, built along local x (depth across local z, centred on 0). */
+interface RackRun {
+  /** rail ends along the run */
+  u0: number;
+  u1: number;
+  /** upright posts (u positions) that belong to this run; shared corner posts are built separately */
+  posts: number[];
+  /** depth of the run (garment / shelf zone across the rail) */
+  dep: number;
+  /** garment zone along the run */
+  c0: number;
+  c1: number;
+  /** bottom shelf extent along the run */
+  s0: number;
+  s1: number;
+  seed: number;
+}
+
+function rackRun(c: GenCtx, h: number, style: string, clothes: boolean, o: RackRun) {
+  const g = new THREE.Group();
+  const frame = c.mat('frame');
+  const { dep } = o;
+  for (const u of o.posts) {
+    rod(g, V(u, 0, 0), V(u, h, 0), 1.3, frame, 10);
+    rod(g, V(u, 1.2, -dep / 2 + 1), V(u, 1.2, dep / 2 - 1), 1.2, frame, 8);
+  }
+  rod(g, V(o.u0, h - 2, 0), V(o.u1, h - 2, 0), 1.2, frame, 10);
+  if (style === 'double') rod(g, V(o.u0, h * 0.5, 0), V(o.u1, h * 0.5, 0), 1.2, frame, 10);
+  if ((style === 'shelf' || style === 'double') && o.s1 > o.s0) bb(g, o.s0, 12, -dep / 2 + 2, o.s1, 14, dep / 2 - 2, c.mat('shelf'));
+  if (clothes && o.c1 > o.c0) {
+    const n = Math.floor((o.c1 - o.c0) / 7);
+    const rows = style === 'double' ? [h - 2, h * 0.5] : [h - 2];
+    const hook = Math.min(18, dep / 2 - 2);
+    for (const ry of rows) {
+      for (let i = 0; i < n; i++) {
+        const x = o.c0 + i * 7 + (i % 3);
+        const len = (style === 'double' ? 40 : 60 + ((i * 37) % 45)) * 1;
+        const cm = getMaterial({ kind: 'fabric', color: CLOTH[(i * 5 + Math.round(ry) + o.seed) % CLOTH.length] });
+        const cl = box(g, 2.2, len, Math.min(dep - 6, 46), cm, x, ry - 4 - len / 2, 0);
+        cl.rotation.y = ((i % 5) - 2) * 0.03;
+        rod(g, V(x, ry - 4, -hook), V(x, ry, 0), 0.3, frame, 4);
+      }
+    }
+  }
+  return g;
+}
+
+/** Depth of each arm of an L (ㄱ자) or U (ㄷ자) rack, kept inside the footprint. */
+export function rackArmDepth(layout: string, w: number, d: number, want: number) {
+  const maxW = layout === 'U' ? w / 3 : w / 2;
+  return Math.max(15, Math.min(want, maxW, d - 5));
+}
+
 function buildRack(c: GenCtx) {
   const { w, d, h, p } = c;
   const g = new THREE.Group();
   const frame = c.mat('frame');
   const style = str(p, 'style', 'single');
   const clothes = bool(p, 'clothes', true);
-  const shelfM = c.mat('shelf');
-  for (const s of [-1, 1]) {
-    const x = s * (w / 2 - 1.5);
-    rod(g, V(x, 0, 0), V(x, h, 0), 1.3, frame, 10);
-    rod(g, V(x, 1.2, -d / 2 + 1), V(x, 1.2, d / 2 - 1), 1.2, frame, 8);
+  const layout = str(p, 'layout', 'straight');
+
+  if (layout !== 'cornerL' && layout !== 'cornerR' && layout !== 'U') {
+    const e = w / 2 - 1.5;
+    g.add(rackRun(c, h, style, clothes, { u0: -e, u1: e, posts: [-e, e], dep: d, c0: -w / 2 + 6, c1: w / 2 - 4, s0: -w / 2 + 3, s1: w / 2 - 3, seed: 0 }));
+    return g;
   }
-  rod(g, V(-w / 2 + 1.5, h - 2, 0), V(w / 2 - 1.5, h - 2, 0), 1.2, frame, 10);
-  if (style === 'double') rod(g, V(-w / 2 + 1.5, h * 0.5, 0), V(w / 2 - 1.5, h * 0.5, 0), 1.2, frame, 10);
-  if (style === 'shelf' || style === 'double') bb(g, -w / 2 + 3, 12, -d / 2 + 2, w / 2 - 3, 14, d / 2 - 2, shelfM);
-  if (clothes) {
-    const n = Math.floor((w - 10) / 7);
-    const rows = style === 'double' ? [h - 2, h * 0.5] : [h - 2];
-    for (const ry of rows) {
-      for (let i = 0; i < n; i++) {
-        const x = -w / 2 + 6 + i * 7 + (i % 3);
-        const len = (style === 'double' ? 40 : 60 + ((i * 37) % 45)) * 1;
-        const cm = getMaterial({ kind: 'fabric', color: CLOTH[(i * 5 + Math.round(ry)) % CLOTH.length] });
-        const cl = box(g, 2.2, len, Math.min(d - 6, 46), cm, x, ry - 4 - len / 2, 0);
-        cl.rotation.y = ((i % 5) - 2) * 0.03;
-        rod(g, V(x, ry - 4, -18), V(x, ry, 0), 0.3, frame, 4);
-      }
-    }
+
+  // Corner (ㄱ자) and U (ㄷ자) racks: a back run along the wall at -z plus side runs that come
+  // forward along the side walls. Runs meet at corner posts; the corner square itself holds no
+  // garments (that is the dead corner of a real system hanger), but the bottom shelf covers it.
+  const a = rackArmDepth(layout, w, d, num(p, 'armD', 50));
+  const sides = layout === 'U' ? [-1, 1] : [layout === 'cornerL' ? -1 : 1];
+  const zc = -d / 2 + a / 2;
+  const xc = w / 2 - a / 2;
+  const hasL = sides.includes(-1);
+  const hasR = sides.includes(1);
+  const backPosts = [...(hasL ? [] : [-w / 2 + 1.5]), ...(hasR ? [] : [w / 2 - 1.5])];
+  const back = rackRun(c, h, style, clothes, {
+    u0: hasL ? -xc : -w / 2 + 1.5,
+    u1: hasR ? xc : w / 2 - 1.5,
+    posts: backPosts,
+    dep: a,
+    c0: hasL ? -w / 2 + a + 2 : -w / 2 + 6,
+    c1: hasR ? w / 2 - a - 2 : w / 2 - 4,
+    s0: -w / 2 + 3,
+    s1: w / 2 - 3,
+    seed: 0,
+  });
+  back.position.z = zc;
+  g.add(back);
+
+  for (const s of sides) {
+    // shared corner post with feet in both directions
+    const x = s * xc;
+    rod(g, V(x, 0, zc), V(x, h, zc), 1.3, frame, 10);
+    rod(g, V(x - a / 2 + 1, 1.2, zc), V(x + a / 2 - 1, 1.2, zc), 1.2, frame, 8);
+    rod(g, V(x, 1.2, zc - a / 2 + 1), V(x, 1.2, zc + a / 2 - 1), 1.2, frame, 8);
+    // side run: local x maps to world z
+    const side = rackRun(c, h, style, clothes, {
+      u0: zc,
+      u1: d / 2 - 1.5,
+      posts: [d / 2 - 1.5],
+      dep: a,
+      c0: -d / 2 + a + 4,
+      c1: d / 2 - 4,
+      s0: -d / 2 + a - 2,
+      s1: d / 2 - 3,
+      seed: s > 0 ? 3 : 5,
+    });
+    side.rotation.y = -Math.PI / 2;
+    side.position.x = x;
+    g.add(side);
   }
   return g;
 }
@@ -368,6 +453,8 @@ export const rackDef: ModelDef = {
     shelf: { label: '하부 선반', def: { kind: 'wood', color: '#c9a77c' } },
   },
   params: [
+    { key: 'layout', label: '배치', type: 'select', default: 'straight', options: opts(['straight', '일자형'], ['cornerR', 'ㄱ자 코너(오른쪽)'], ['cornerL', 'ㄱ자 코너(왼쪽)'], ['U', 'ㄷ자']) },
+    { key: 'armD', label: '행거 깊이(한 줄)', type: 'number', default: 50, min: 30, max: 80, unit: 'cm', when: { layout: ['cornerR', 'cornerL', 'U'] } },
     { key: 'style', label: '형태', type: 'select', default: 'single', options: opts(['single', '1단'], ['shelf', '1단 + 하부선반'], ['double', '2단 + 선반']) },
     { key: 'clothes', label: '옷 표시', type: 'bool', default: true },
   ],

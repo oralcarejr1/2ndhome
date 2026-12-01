@@ -156,7 +156,8 @@ describe('Ohouse goods record', () => {
     });
     expect(p.dimsEstimated).toBeUndefined();
     expect(p.options).toEqual([
-      { label: 'SS', dims: { w: 113, d: 216, h: 100 }, params: { mattressW: 110, mattressL: 200 } },
+      // each option carries every key that differs between options (mattressL is the same for both)
+      { label: 'SS', dims: { w: 113, d: 216, h: 100 }, params: { mattressW: 110 } },
       { label: 'Q', dims: { w: 153, d: 216, h: 100 }, params: { mattressW: 150 } },
     ]);
   });
