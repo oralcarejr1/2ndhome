@@ -489,6 +489,7 @@ export function VersionsPanel({ onCompare }: { onCompare: () => void }) {
   const newProject = useStore((s) => s.newProject);
   const deleteProject = useStore((s) => s.deleteProject);
   const sync = useStore((s) => s.sync);
+  const syncBackend = useStore((s) => s.syncBackend);
   const saveState = useStore((s) => s.saveState);
   const view = useStore((s) => s.view);
   const syncNow = useStore((s) => s.syncNow);
@@ -562,7 +563,7 @@ export function VersionsPanel({ onCompare }: { onCompare: () => void }) {
             ? `${syncError} — 클릭해서 서버에 다시 저장`
             : '이 기기에 보관됨 — 클릭해서 서버에 다시 저장'
           : '저장하지 못했어요'
-        : `${syncText(sync).long} — 편집 내용이 이 버전에 바로 반영돼요`;
+        : `${syncText(sync, syncBackend).long} — 편집 내용이 이 버전에 바로 반영돼요`;
 
   return (
     <div className="panel-scroll">
@@ -610,7 +611,7 @@ export function VersionsPanel({ onCompare }: { onCompare: () => void }) {
       </div>
 
       <div className="list-group-head">
-        배치 버전 ({project.versions.length}) · <span style={{ fontWeight: 400 }}>{syncText(sync).short}</span>
+        배치 버전 ({project.versions.length}) · <span style={{ fontWeight: 400 }}>{syncText(sync, syncBackend).short}</span>
       </div>
 
       <div className="versions-list">
@@ -865,7 +866,7 @@ export function VersionsPanel({ onCompare }: { onCompare: () => void }) {
         <details className="insp-section more">
           <summary>이 기기 · 동기화</summary>
           <p className="mini-note" style={{ marginTop: 0 }}>
-            {syncText(sync).long}
+            {syncText(sync, syncBackend).long}
           </p>
           {syncError && syncError !== 'not_configured' && (
             <div className="callout bad" style={{ wordBreak: 'break-word' }}>

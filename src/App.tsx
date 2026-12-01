@@ -414,8 +414,9 @@ function Header({
   const leftOpen = useStore((s) => s.leftOpen);
   const rightOpen = useStore((s) => s.rightOpen);
   const sync = useStore((s) => s.sync);
+  const syncBackend = useStore((s) => s.syncBackend);
   const saveState = useStore((s) => s.saveState);
-  const st = syncText(sync);
+  const st = syncText(sync, syncBackend);
   const totals = useLayoutTotals();
   const v = activeVersion(project)!;
   const area = project.info?.area ?? project.plan.rooms.reduce((a, r) => a + polyArea(r.points), 0) / 10000;

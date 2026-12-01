@@ -288,4 +288,15 @@ describe('blob operation efficiency', () => {
       setStorage(memStorage());
     }
   });
+
+  it('flags emptyStore only when no index or projects exist yet, not after deleting the last project', async () => {
+    setStorage(memStorage());
+    const fresh = await (await projects.fetch(req('/api/projects'))).json();
+    expect(fresh).toEqual({ list: [], emptyStore: true });
+
+    await projects.fetch(req('/api/projects?id=p1', { method: 'PUT', body: project('p1', '집'), headers: { 'x-base-etag': 'none' } }));
+    await projects.fetch(req('/api/projects?id=p1', { method: 'DELETE' }));
+    const emptied = await (await projects.fetch(req('/api/projects'))).json();
+    expect(emptied).toEqual({ list: [] });
+  });
 });

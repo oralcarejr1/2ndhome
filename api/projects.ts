@@ -1,7 +1,7 @@
 import { isAuthed, json } from '../server/auth.js';
-import { Conflict, INDEX_PATH, NotConfigured, projectPath, readIndex, storage, updateIndex, validId } from '../server/store.js';
+import { Conflict, ensureMigrated, INDEX_PATH, NotConfigured, projectPath, readIndex, storage, updateIndex, validId } from '../server/store.js';
 
-// GET  /api/projects                 → { list: [{ id, name, etag, at }] }
+// GET  /api/projects                 → { list: [{ id, name, etag, at }], emptyStore?: boolean }
 // GET  /api/projects?id=X            → project JSON (etag in x-etag)
 // GET  /api/projects?id=X&stat=1     → { etag, at }
 // PUT  /api/projects?id=X            → body = project JSON; x-base-etag: <etag> | none | (absent = overwrite)
@@ -29,6 +29,7 @@ async function handle(req: Request): Promise<Response> {
   const id = q.get('id');
 
   if (req.method === 'GET' && !id) {
+    await ensureMigrated(req);
     const rescan = q.get('rescan') === '1';
     const idx = await readIndex(s);
     if (!rescan && idx.etag) {
@@ -51,7 +52,7 @@ async function handle(req: Request): Promise<Response> {
         return { id: pid, name: names.get(pid) ?? pid, etag: f.etag, at: f.at };
       })
       .sort((a, b) => b.at - a.at);
-    return json({ list });
+    return json(!idx.etag && !list.length ? { list, emptyStore: true } : { list });
   }
   if (!validId(id)) return json({ error: 'bad_id' }, 400);
 
