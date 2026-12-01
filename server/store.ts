@@ -1,6 +1,7 @@
-// Server-side storage. Production: a PRIVATE Vercel Blob store (readable only with the server's token,
-// never by URL). Local dev/tests swap in another implementation with setStorage().
+// Server-side storage. Production: private Cloudflare R2 (preferred when R2_* env vars are set)
+// or private Vercel Blob (fallback). Local dev/tests swap in another implementation with setStorage().
 import { BlobNotFoundError, BlobPreconditionFailedError, del, get, head, list, put } from '@vercel/blob';
+import { r2ConfigFrom, r2Configured, r2Storage } from './r2Storage.js';
 
 export interface StoredFile {
   body: Uint8Array;
@@ -97,18 +98,32 @@ const blobStorage = (c: BlobCreds): Storage => ({
   },
 });
 
+export type StorageBackend = 'override' | 'r2' | 'blob' | 'none';
+
 let override: Storage | null = null;
+let r2MigrationChecked = false;
+let r2MigrationPromise: Promise<void> | null = null;
+
 export function setStorage(s: Storage | null) {
   override = s;
+  r2MigrationChecked = false;
 }
-/** Pass the incoming request so its OIDC token (if any) is used for the Blob calls. */
+export function storageBackend(): StorageBackend {
+  if (override) return 'override';
+  if (r2Configured()) return 'r2';
+  if (blobConfigured()) return 'blob';
+  return 'none';
+}
+/** Pass the incoming request so its OIDC token (if any) is used when falling back to Vercel Blob. */
 export function storage(req?: Request): Storage {
   if (override) return override;
-  if (!blobConfigured()) throw new NotConfigured();
-  return blobStorage(credsFrom(req));
+  const r2 = r2ConfigFrom();
+  if (r2) return r2Storage(r2);
+  if (blobConfigured()) return blobStorage(credsFrom(req));
+  throw new NotConfigured();
 }
 export function storageConfigured() {
-  return !!override || blobConfigured();
+  return storageBackend() !== 'none';
 }
 
 // ------------------------------------------------------------------ layout of the store
@@ -125,6 +140,7 @@ export interface IndexEntry {
 
 const dec = new TextDecoder();
 const enc = new TextEncoder();
+const IMMUTABLE_CACHE_SECONDS = 31_536_000;
 
 export async function readIndex(s: Storage): Promise<{ list: IndexEntry[]; etag?: string }> {
   const f = await s.read(INDEX_PATH);
@@ -150,4 +166,76 @@ export async function updateIndex(s: Storage, fn: (list: IndexEntry[]) => IndexE
       if (!(e instanceof Conflict)) throw e;
     }
   }
+}
+
+/** One-time idempotent copy of v1/* from an existing store (Vercel Blob) into an empty target store (R2).
+ *  Copies files & projects first and writes v1/index.json last so completion is atomic. */
+export async function migrateStorage(from: Storage, to: Storage): Promise<{ copied: number; skipped: boolean }> {
+  if (await to.stat(INDEX_PATH)) return { copied: 0, skipped: true };
+  const all = await from.listPrefix(`${ROOT}/`);
+  if (!all.length) return { copied: 0, skipped: true };
+  const indexObj = all.find((f) => f.path === INDEX_PATH);
+  const others = all.filter((f) => f.path !== INDEX_PATH);
+  let copied = 0;
+  const copyOne = async (path: string) => {
+    if (await to.stat(path)) return;
+    const isFile = path.startsWith(`${ROOT}/files/`);
+    const data = await from.read(path, !isFile);
+    if (!data) return;
+    await to.write(path, data.body, data.type, undefined, isFile ? IMMUTABLE_CACHE_SECONDS : 60);
+    copied++;
+  };
+  for (let i = 0; i < others.length; i += 4) {
+    await Promise.all(others.slice(i, i + 4).map((f) => copyOne(f.path)));
+  }
+  if (indexObj) {
+    const data = await from.read(INDEX_PATH, true);
+    if (data) {
+      await to.write(INDEX_PATH, data.body, data.type, undefined, 60);
+      copied++;
+    }
+  } else {
+    const list: IndexEntry[] = [];
+    for (const f of others) {
+      if (!f.path.startsWith(`${ROOT}/projects/`) || !f.path.endsWith('.json')) continue;
+      const pid = f.path.slice(f.path.lastIndexOf('/') + 1, -5);
+      const data = await to.read(f.path, true);
+      let name = pid;
+      if (data) {
+        try {
+          const p = JSON.parse(dec.decode(data.body)) as { name?: unknown };
+          if (typeof p?.name === 'string' && p.name) name = p.name.slice(0, 120);
+        } catch {
+          /* ignore */
+        }
+      }
+      list.push({ id: pid, name });
+    }
+    await to.write(INDEX_PATH, enc.encode(JSON.stringify({ list })), 'application/json', undefined, 60);
+    copied++;
+  }
+  return { copied, skipped: false };
+}
+
+/** When both R2 and Vercel Blob are configured during a transition, copy existing Blob data into an
+ *  empty R2 bucket once automatically. Once v1/index.json exists in R2, Vercel Blob is never touched. */
+export async function ensureMigrated(req?: Request): Promise<void> {
+  if (override || r2MigrationChecked) return;
+  const r2 = r2ConfigFrom();
+  if (!r2 || !blobConfigured()) return;
+  if (!r2MigrationPromise) {
+    r2MigrationPromise = (async () => {
+      try {
+        const r = await migrateStorage(blobStorage(credsFrom(req)), r2Storage(r2));
+        r2MigrationChecked = true;
+        if (!r.skipped) console.info(`Migrated ${r.copied} objects from Vercel Blob to Cloudflare R2`);
+      } catch (e) {
+        // Never block R2 access if the old Blob store is unreachable or suspended.
+        console.error('blob->r2 migration skipped', e);
+      } finally {
+        r2MigrationPromise = null;
+      }
+    })();
+  }
+  await r2MigrationPromise;
 }

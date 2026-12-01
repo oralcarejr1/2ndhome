@@ -3,12 +3,15 @@ import type { Project } from '../types';
 // Client for the password-protected API on the Vercel deployment (api/*.ts).
 // Every call is same-origin, so the HttpOnly session cookie rides along automatically.
 
+export type ServerBackend = 'r2' | 'blob' | 'override' | 'none';
 export interface SessionInfo {
   configured: boolean;
   auth: boolean;
   storage: boolean;
   /** why server storage isn't usable ('not_configured' or the store's error message) */
   storageError?: string;
+  /** active server storage backend */
+  backend?: ServerBackend;
 }
 export interface RemoteEntry {
   id: string;
@@ -39,11 +42,11 @@ async function call(path: string, init: RequestInit = {}, timeoutMs = 20000): Pr
 /** null = no API here (claude.ai artifact, plain static hosting, offline). */
 export async function serverSession(): Promise<SessionInfo | null> {
   try {
-    const r = await call('/api/session', {}, 6000);
+    const r = await call('/api/session', {}, 25000);
     if (!r.ok || !(r.headers.get('content-type') ?? '').includes('json')) return null;
-    const d = (await r.json()) as { app?: string; configured?: boolean; auth?: boolean; storage?: boolean; storageError?: string };
+    const d = (await r.json()) as { app?: string; configured?: boolean; auth?: boolean; storage?: boolean; storageError?: string; backend?: ServerBackend };
     if (d?.app !== '2ndhome') return null;
-    return { configured: !!d.configured, auth: !!d.auth, storage: !!d.storage, storageError: d.storageError };
+    return { configured: !!d.configured, auth: !!d.auth, storage: !!d.storage, storageError: d.storageError, backend: d.backend };
   } catch {
     return null;
   }
@@ -69,15 +72,20 @@ export async function serverLogout() {
   }
 }
 
-export async function srvList(): Promise<RemoteEntry[] | null> {
+export async function srvListFull(): Promise<{ list: RemoteEntry[]; emptyStore: boolean } | null> {
   try {
     const r = await call('/api/projects');
     if (!r.ok) return null;
-    const d = (await r.json()) as { list?: RemoteEntry[] };
-    return Array.isArray(d.list) ? d.list : [];
+    const d = (await r.json()) as { list?: RemoteEntry[]; emptyStore?: boolean };
+    return { list: Array.isArray(d.list) ? d.list : [], emptyStore: !!d.emptyStore };
   } catch {
     return null;
   }
+}
+
+export async function srvList(): Promise<RemoteEntry[] | null> {
+  const r = await srvListFull();
+  return r ? r.list : null;
 }
 
 export async function srvGet(id: string): Promise<{ project: Project; etag: string } | null> {

@@ -1,5 +1,5 @@
 import { isAuthed, json, passwordConfigured } from '../server/auth.js';
-import { INDEX_PATH, storage, storageConfigured } from '../server/store.js';
+import { ensureMigrated, INDEX_PATH, storage, storageBackend, storageConfigured } from '../server/store.js';
 
 /** Always 200: tells the app whether it is signed in and whether server storage actually works. */
 export default {
@@ -9,8 +9,10 @@ export default {
     if (!auth) return json({ app: '2ndhome', configured, auth });
     let ok = false;
     let storageError: string | undefined;
+    const backend = storageBackend();
     if (storageConfigured()) {
       try {
+        await ensureMigrated(req);
         await storage(req).stat(INDEX_PATH); // one cheap call proves the credentials and the store
         ok = true;
       } catch (e) {
@@ -18,6 +20,6 @@ export default {
         console.error('storage probe', e);
       }
     } else storageError = 'not_configured';
-    return json({ app: '2ndhome', configured, auth, storage: ok, storageError });
+    return json({ app: '2ndhome', configured, auth, storage: ok, storageError, backend });
   },
 };

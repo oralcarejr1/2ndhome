@@ -25,7 +25,7 @@ import {
   setSync,
   uploadLocalBlobs,
 } from './persistence';
-import { serverLogout, serverSession, setOnAuthLost, srvDelete, srvGet, srvList, srvPut, srvStat } from './server';
+import { serverLogout, serverSession, setOnAuthLost, srvDelete, srvGet, srvListFull, srvPut, srvStat } from './server';
 
 setAutoFreeze(false);
 
@@ -87,6 +87,8 @@ interface State {
   cloud: 'off' | 'on' | 'connecting';
   /** where projects live: this device only, the claude.ai account, or the password-protected server */
   sync: 'local' | 'artifact' | 'server' | 'server-nostore';
+  /** active server storage backend reported by /api/session */
+  syncBackend?: 'r2' | 'blob';
   /** password screen: shown when the server says this device isn't signed in */
   gate: 'checking' | 'login' | 'open';
   /** why server storage isn't usable, as reported by the server */
@@ -166,10 +168,13 @@ export function getProduct(id: string, project?: Project | null): Product | unde
   return c ?? productIndex.get(id);
 }
 
-export function syncText(sync: State['sync']): { shared: boolean; short: string; long: string } {
-  if (sync === 'server') return { shared: true, short: '서버에 동기화', long: '서버에 저장 — 비밀번호로 들어온 모든 기기에서 같은 내용이 보여요' };
+export function syncText(sync: State['sync'], backend?: State['syncBackend']): { shared: boolean; short: string; long: string } {
+  if (sync === 'server')
+    return backend === 'r2'
+      ? { shared: true, short: 'Cloudflare R2 동기화', long: 'Cloudflare R2에 저장 — 비밀번호로 들어온 모든 기기에서 같은 내용이 보여요' }
+      : { shared: true, short: '서버에 동기화', long: '서버에 저장 — 비밀번호로 들어온 모든 기기에서 같은 내용이 보여요' };
   if (sync === 'artifact') return { shared: true, short: '계정에 동기화', long: '계정에 저장 — 다른 기기에서도 보여요' };
-  if (sync === 'server-nostore') return { shared: false, short: '이 기기에만 저장', long: '서버 저장소(Vercel Blob)가 아직 연결되지 않아 이 브라우저에만 저장돼요' };
+  if (sync === 'server-nostore') return { shared: false, short: '이 기기에만 저장', long: '서버 저장소(Cloudflare R2 / Vercel Blob)가 아직 연결되지 않아 이 브라우저에만 저장돼요' };
   return { shared: false, short: '이 브라우저에 저장', long: '이 브라우저에 자동 저장 — 백업은 버전 탭에서' };
 }
 
@@ -417,8 +422,9 @@ export const useStore = create<State>((set, get) => {
     const now = Date.now();
     lastFullSync = now;
     lastPullAt = now;
-    const remote = await srvList();
-    if (!remote) return false;
+    const res = await srvListFull();
+    if (!res) return false;
+    const { list: remote, emptyStore } = res;
     knownServerName.clear();
     for (const r of remote) knownServerName.set(r.id, r.name);
     const locals = await localListProjects();
@@ -445,6 +451,12 @@ export const useStore = create<State>((set, get) => {
     for (const loc of locals) {
       if (rIds.has(loc.id)) continue;
       const m = await getSync(loc.id);
+      if (emptyStore) {
+        // Brand-new empty store (e.g. fresh R2 bucket): never delete local projects; seed them up instead.
+        if (m?.etag) await setSync(loc.id, { etag: '', dirty: true, base: null });
+        await pushProject(loc);
+        continue;
+      }
       if (m?.etag && !m.dirty) {
         // deleted on another device
         await localDeleteProject(loc.id);
@@ -573,7 +585,8 @@ export const useStore = create<State>((set, get) => {
       if (srv?.auth && srv.storage) {
         serverOn = true;
         setServerFiles(true);
-        set({ sync: 'server', cloud: 'on' });
+        const syncBackend = srv.backend === 'r2' || srv.backend === 'blob' ? srv.backend : undefined;
+        set({ sync: 'server', syncBackend, cloud: 'on' });
         await syncAll(); // pull before showing anything, so every device opens on the same content
         startServerWatch();
       } else if (srv?.auth) set({ sync: 'server-nostore', syncError: srv.storageError });
@@ -608,7 +621,7 @@ export const useStore = create<State>((set, get) => {
         if (srv.auth && !srv.storage)
           get().notify(
             !srv.storageError || srv.storageError === 'not_configured'
-              ? '서버 저장소(Vercel Blob)가 아직 연결되지 않아 이 기기에만 저장돼요'
+              ? '서버 저장소(Cloudflare R2 / Vercel Blob)가 아직 연결되지 않아 이 기기에만 저장돼요'
               : `서버 저장소에 연결하지 못해 이 기기에만 저장돼요 — ${srv.storageError}`,
           );
         return;

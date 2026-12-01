@@ -27,7 +27,7 @@
 | **마감재·조명** | 벽 색(포인트), 방별 바닥재 10종, 시간대(해 그림자), 스탠드·천장등 켜기 |
 | **무드보드** | 이미지 업로드·붙여넣기·끌어 놓기·링크, 메모·태그, 대표색 자동 추출 → 가구·벽 색 견본으로 사용, 액자로 벽에 걸기, 배치 화면 옆에 띄워 보기 |
 | **예산** | 구매 목록(수량·참고가·상태·링크), 예산 대비, CSV 내보내기 |
-| **저장** | Vercel 배포에서는 **비밀번호로 들어가고, 서버(비공개 Vercel Blob)에 저장** → 어느 기기에서 열어도 같은 내용. 다른 기기에서 고친 내용은 탭으로 돌아올 때 불러오고, 두 기기에서 같은 배치를 동시에 고치면 둘 다 남겨요(한쪽은 "이 기기 사본" 버전). 오프라인일 때는 이 기기에 보관했다가 연결되면 올려요. claude.ai 아티팩트로 열면 그 계정에 동기화. 백업 파일 내보내기/가져오기 |
+| **저장** | Vercel 배포에서는 **비밀번호로 들어가고, 서버(비공개 Cloudflare R2 또는 Vercel Blob)에 저장** → 어느 기기에서 열어도 같은 내용. 다른 기기에서 고친 내용은 탭으로 돌아올 때 불러오고, 두 기기에서 같은 배치를 동시에 고치면 둘 다 남겨요(한쪽은 "이 기기 사본" 버전). 오프라인일 때는 이 기기에 보관했다가 연결되면 올려요. claude.ai 아티팩트로 열면 그 계정에 동기화. 백업 파일 내보내기/가져오기 |
 
 ## 실행
 
@@ -44,7 +44,16 @@ npm run build      # dist/ 정적 파일 — 어디든 올리면 동작
 
 이 저장소가 Vercel에 연결돼 있어 `main`에 올라가면 프로덕션, 다른 브랜치·PR은 미리보기로 자동 배포됩니다(`vercel.json`). 처음 한 번만 Vercel 대시보드에서:
 
-1. **Storage → Create → Blob** — 접근 방식을 고르라고 하면 **Private**. 만든 뒤 이 프로젝트(2ndhome)에 **Connect** (환경 변수 `BLOB_STORE_ID` 또는 `BLOB_READ_WRITE_TOKEN`이 자동으로 들어감 — 둘 다 지원)
+1. **서버 저장소 연결** — 아래 둘 중 하나를 설정하세요 (`R2_*`가 있으면 Cloudflare R2를 우선 사용):
+   - **Cloudflare R2 (추천 — 무료 한도 10 GB · 쓰기 100만 회/월 · 읽기 1,000만 회/월 · 전송량 무료)**:
+     - Cloudflare 대시보드 → **R2 Object Storage**에서 비공개 버킷 생성(예: `2ndhome`) → **Manage R2 API Tokens → Create API Token**(`Object Read & Write`, 해당 버킷 지정)
+     - Vercel **Settings → Environment Variables**에 추가(Production·Preview 모두):
+       - `R2_BUCKET` = 버킷 이름
+       - `R2_ACCESS_KEY_ID` = R2 토큰 Access Key ID
+       - `R2_SECRET_ACCESS_KEY` = R2 토큰 Secret Access Key
+       - `R2_ENDPOINT` = `https://<Account ID>.r2.cloudflarestorage.com` (또는 `R2_ACCOUNT_ID` = Account ID)
+     - 기존 Vercel Blob에서 옮길 때는 **Vercel Blob 연결을 유지한 채** 위 4개 환경 변수를 추가하고 재배포한 뒤 사이트를 한 번 열면, 기존 프로젝트·이미지·3D 파일이 빈 R2 버킷으로 자동 복사됩니다. 버전 탭에 **Cloudflare R2 동기화**가 표시되는 걸 확인한 뒤 Vercel Blob 연결을 해제하세요.
+   - **Vercel Blob (대안)**: **Storage → Create → Blob** → 접근 방식 **Private** → 이 프로젝트에 **Connect** (`BLOB_STORE_ID` 또는 `BLOB_READ_WRITE_TOKEN` 자동 주입)
 2. **Settings → Environment Variables** — `APP_PASSWORD` = 들어갈 때 쓸 비밀번호 (Production·Preview 모두)
 3. *(선택, 추천)* **판매 링크·사이즈표 캡처 AI 분석** — 오늘의집처럼 치수가 상세 이미지 안에만 있거나 자동 접근이 막힌 판매처까지 정확히 읽으려면 아래 중 하나를 Environment Variables에 추가하세요:
    - `GEMINI_API_KEY` (추천: Google AI Studio, 이미지 치수 분석 + 웹 조회 지원, 기본 모델 `gemini-4-hydrogen` — 참고: 무료 키는 이미지·페이지 분석과 URL Context가 무료이며, 차단된 사이트의 Google 검색 대체 조회는 유료 결제 연결 시 월 5,000회 무료로 함께 동작해요)
