@@ -395,7 +395,7 @@ export function HumanPanel({ onFocusDone }: { onFocusDone?: () => void } = {}) {
             <div style={{ width: 76 }}>
               <Num value={p.height} unit="cm" min={80} max={220} onChange={(h) => setProfiles((ps) => (ps.find((x) => x.id === p.id)!.height = h))} />
             </div>
-            <button className={'btn-xs' + (project.activeProfileId === p.id ? ' on' : '')} onClick={() => mutate((d) => (d.activeProfileId = p.id), false)}>
+            <button className={'btn-xs' + (project.activeProfileId === p.id ? ' on' : '')} onClick={() => mutate((d) => (d.activeProfileId = p.id), false, true)}>
               기준
             </button>
             {project.profiles.length > 1 && (
@@ -553,7 +553,9 @@ export function VersionsPanel({ onCompare }: { onCompare: () => void }) {
 
   const activeSaveTitle =
     saveState === 'saving'
-      ? '현재 열려 있는 버전에 변경 내용을 자동 저장하고 있어요'
+      ? sync === 'server'
+        ? '이 기기에 저장됨 · 변경을 모아 서버에 반영해요 (클릭하면 지금 바로 저장)'
+        : '현재 열려 있는 버전에 변경 내용을 자동 저장하고 있어요'
       : saveState === 'error'
         ? sync === 'server'
           ? syncError
@@ -646,9 +648,9 @@ export function VersionsPanel({ onCompare }: { onCompare: () => void }) {
                   <div className="version-actions">
                     {isActive ? (
                       <>
-                        {saveState === 'error' && sync === 'server' ? (
-                          <button className="ver-save-pill st-error clickable" onClick={() => void syncNow()} title={activeSaveTitle}>
-                            <span className="sync-pip st-error" /> {activeSaveText}
+                        {(saveState === 'error' || saveState === 'saving') && sync === 'server' ? (
+                          <button className={'ver-save-pill clickable st-' + saveState} onClick={() => void syncNow()} title={activeSaveTitle}>
+                            <span className={'sync-pip st-' + saveState} /> {activeSaveText}
                           </button>
                         ) : (
                           <span className={'ver-save-pill st-' + saveState} title={activeSaveTitle}>

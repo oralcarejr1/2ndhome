@@ -6,7 +6,7 @@ import { localToWorld, uid } from '../lib/geometry';
 import { applyCarry, planCarry } from '../lib/stack';
 import { useScene } from '../scene/sceneState';
 import type { AppMode, PersonProfile, PlacedItem, PlacedPerson, Pose, Product, Project, Version, ViewMode } from '../types';
-import { merge3, sameContent } from './merge';
+import { merge3, sameContent, sameSyncContent } from './merge';
 import {
   applyBlobMap,
   cloudDeleteProject,
@@ -182,13 +182,29 @@ let saveTimer: ReturnType<typeof setTimeout> | null = null;
 let editPending = false;
 
 // ---- server sync state (module level: one engine per page)
+// Local IndexedDB saves every 0.7 s, so edits are never lost on this device; server pushes are
+// batched conservatively (and flushed on tab hide / pagehide / manual sync) to stay well within
+// Vercel Blob's monthly operation limits.
+const PUSH_IDLE_MS = 20_000;
+const PUSH_MAX_WAIT_MS = 90_000;
+const PULL_COOLDOWN_MS = 30_000;
+const FULL_SYNC_INTERVAL_MS = 10 * 60_000;
+const POLL_INTERVAL_MS = 5 * 60_000;
+const MAX_AUTO_RETRIES = 3;
+const NO_RETRY_STATUSES = new Set([400, 402, 403, 413, 429]);
+
 let serverOn = false;
 let pushTimer: ReturnType<typeof setTimeout> | null = null;
+let retryTimer: ReturnType<typeof setTimeout> | null = null;
 let pushFirstAt = 0;
 let pushing = false;
 let pushAgain = false;
+let pushFailures = 0;
+let pulling = false;
+let lastPullAt = 0;
 let lastFullSync = 0;
 let initStarted = false;
+const knownServerName = new Map<string, string>();
 
 export const useStore = create<State>((set, get) => {
   const persist = (quiet = false) => {
@@ -210,7 +226,10 @@ export const useStore = create<State>((set, get) => {
     const edited = editPending;
     editPending = false;
     const okLocal = await localSaveProject(p);
-    if (edited) await markDirty(p.id);
+    if (edited) {
+      pushFailures = 0;
+      await markDirty(p.id);
+    }
     const list = upsertList(get().projectList, p);
     set({ projectList: list });
     if (serverOn) {
@@ -226,10 +245,14 @@ export const useStore = create<State>((set, get) => {
   const schedulePush = (now = false) => {
     if (!serverOn) return;
     if (pushTimer) clearTimeout(pushTimer);
+    if (retryTimer) {
+      clearTimeout(retryTimer);
+      retryTimer = null;
+    }
     const t = Date.now();
     if (!pushFirstAt) pushFirstAt = t;
-    // batch edits: 2.5 s after the last change, at most 15 s after the first
-    const wait = now ? 0 : Math.max(0, Math.min(2500, pushFirstAt + 15000 - t));
+    // batch edits: 20 s after the last change, at most 90 s after the first
+    const wait = now ? 0 : Math.max(0, Math.min(PUSH_IDLE_MS, pushFirstAt + PUSH_MAX_WAIT_MS - t));
     pushTimer = setTimeout(() => {
       pushTimer = null;
       pushFirstAt = 0;
@@ -273,7 +296,7 @@ export const useStore = create<State>((set, get) => {
   };
 
   /** Upload one project. On a conflict, merge with the server copy and upload the merge. */
-  const pushProject = async (p: Project): Promise<'ok' | 'merged' | 'error'> => {
+  const pushProject = async (p: Project): Promise<{ res: 'ok' | 'merged' | 'error'; retryable?: boolean }> => {
     const map = await uploadLocalBlobs(p);
     if (map.size) {
       p = applyBlobMap(p, map);
@@ -282,36 +305,53 @@ export const useStore = create<State>((set, get) => {
       if (cur?.id === p.id) set({ project: applyBlobMap(cur, map) });
     }
     const meta = await getSync(p.id);
-    const r = await srvPut(p, meta?.etag || 'none');
+    // Skip redundant server PUT when edits reverted back to the last synced copy (e.g. Undo).
+    if (meta?.etag && meta.base && sameSyncContent(p, meta.base)) {
+      if (meta.dirty) await setSync(p.id, { ...meta, dirty: false });
+      return { res: 'ok' };
+    }
+    const baseTag = meta?.etag || 'none';
+    const skipIndex = baseTag !== 'none' && knownServerName.get(p.id) === p.name;
+    const r = await srvPut(p, baseTag, { skipIndex });
     if (r.ok) {
+      knownServerName.set(p.id, p.name);
       await setSync(p.id, { etag: r.etag, dirty: false, base: p });
-      return 'ok';
+      return { res: 'ok' };
     }
     if (!r.conflict) {
       set({ syncError: r.error });
-      return 'error';
+      return { res: 'error', retryable: !NO_RETRY_STATUSES.has(r.status) };
     }
     const remote = await srvGet(p.id);
     if (!remote) {
       // gone from the server (deleted elsewhere) while edited here → put it back
       const r2 = await srvPut(p, 'none');
-      if (!r2.ok) return 'error';
+      if (!r2.ok) {
+        if (!r2.conflict) set({ syncError: r2.error });
+        return { res: 'error', retryable: r2.conflict || !NO_RETRY_STATUSES.has(r2.status) };
+      }
+      knownServerName.set(p.id, p.name);
       await setSync(p.id, { etag: r2.etag, dirty: false, base: p });
-      return 'ok';
+      return { res: 'ok' };
     }
     if (!meta?.etag || !meta.base) {
+      knownServerName.set(remote.project.id, remote.project.name);
       await adoptOrFork(p, remote);
-      return 'merged';
+      return { res: 'merged' };
     }
     const { merged, copies } = merge3(meta.base, p, remote.project);
     const r3 = await srvPut(merged, remote.etag);
-    if (!r3.ok) return 'error';
+    if (!r3.ok) {
+      if (!r3.conflict) set({ syncError: r3.error });
+      return { res: 'error', retryable: r3.conflict || !NO_RETRY_STATUSES.has(r3.status) };
+    }
+    knownServerName.set(merged.id, merged.name);
     await setSync(p.id, { etag: r3.etag, dirty: false, base: merged });
     await localSaveProject(merged);
     const cur = get().project;
     if (cur?.id === p.id) {
       // edits made while this was in flight are merged on top
-      if (cur !== p && JSON.stringify(cur) !== JSON.stringify(p)) {
+      if (cur !== p && !sameSyncContent(cur, p)) {
         const again = merge3(p, cur, merged).merged;
         set({ project: again });
         await markDirty(p.id);
@@ -324,7 +364,7 @@ export const useStore = create<State>((set, get) => {
         ? `다른 기기에서 같은 배치를 고쳐서 둘 다 남겼어요 — 이 기기 수정본은 "(이 기기 사본)" 버전으로 저장됐어요`
         : '다른 기기에서 바뀐 내용과 합쳤어요',
     );
-    return 'merged';
+    return { res: 'merged' };
   };
 
   const pushCurrent = async () => {
@@ -337,35 +377,50 @@ export const useStore = create<State>((set, get) => {
     if (!p) return;
     pushing = true;
     set({ saveState: 'saving' });
-    const sent = JSON.stringify(p);
-    let res: 'ok' | 'merged' | 'error' = 'error';
+    let out: { res: 'ok' | 'merged' | 'error'; retryable?: boolean } = { res: 'error', retryable: true };
     try {
-      res = await pushProject(p);
+      out = await pushProject(p);
     } catch (e) {
       set({ syncError: e instanceof Error ? e.message : '서버에 저장할 수 없어요' });
-      res = 'error';
+      out = { res: 'error', retryable: true };
     }
     pushing = false;
     const cur = get().project;
-    const changed = !!cur && cur.id === p.id && JSON.stringify(cur) !== sent && res === 'ok';
+    const syncedBase = peekSync(p.id)?.base;
+    const changed = !!cur && cur.id === p.id && out.res === 'ok' && (!syncedBase || !sameSyncContent(cur, syncedBase));
     if (changed) await markDirty(p.id);
-    set({ saveState: res === 'error' ? 'error' : 'saved', ...(res !== 'error' ? { syncError: undefined } : {}) });
-    if (res === 'error') {
-      // offline or server hiccup: edits stay on this device (marked dirty) and are retried
-      setTimeout(() => peekSync(p.id)?.dirty && schedulePush(true), 20000);
+    set({ saveState: out.res === 'error' ? 'error' : 'saved', ...(out.res !== 'error' ? { syncError: undefined } : {}) });
+    if (out.res === 'error') {
+      // offline or transient hiccup: exponential backoff up to MAX_AUTO_RETRIES
+      if (out.retryable !== false && pushFailures < MAX_AUTO_RETRIES) {
+        const delay = 20_000 * 2 ** pushFailures;
+        pushFailures++;
+        if (retryTimer) clearTimeout(retryTimer);
+        retryTimer = setTimeout(() => {
+          retryTimer = null;
+          if (peekSync(p.id)?.dirty) schedulePush(true);
+        }, delay);
+      }
       return;
     }
-    if (pushAgain || changed) {
+    pushFailures = 0;
+    if (changed || (pushAgain && peekSync(p.id)?.dirty)) {
       pushAgain = false;
       schedulePush();
+    } else {
+      pushAgain = false;
     }
   };
 
   /** Two-way reconcile of every project with the server. Returns false when unreachable. */
   const syncAll = async (): Promise<boolean> => {
+    const now = Date.now();
+    lastFullSync = now;
+    lastPullAt = now;
     const remote = await srvList();
     if (!remote) return false;
-    lastFullSync = Date.now();
+    knownServerName.clear();
+    for (const r of remote) knownServerName.set(r.id, r.name);
     const locals = await localListProjects();
     const rIds = new Set(remote.map((r) => r.id));
     for (const r of remote) {
@@ -408,24 +463,33 @@ export const useStore = create<State>((set, get) => {
   };
 
   /** Called when the tab comes back / periodically: pick up edits made on other devices. */
-  const pullRemote = async (full: boolean) => {
+  const pullRemote = async (full: boolean, force = false) => {
     const p = get().project;
-    if (!serverOn || !p || pushing || pushTimer || saveTimer || peekSync(p.id)?.dirty) return;
-    if (full && Date.now() - lastFullSync > 60000) {
-      await syncAll();
-      return;
+    if (!serverOn || !p || pushing || pulling || pushTimer || saveTimer || peekSync(p.id)?.dirty) return;
+    const now = Date.now();
+    if (!force && now - lastPullAt < PULL_COOLDOWN_MS) return;
+    pulling = true;
+    lastPullAt = now;
+    try {
+      if (full && (force || now - lastFullSync > FULL_SYNC_INTERVAL_MS)) {
+        await syncAll();
+        return;
+      }
+      const etag = await srvStat(p.id);
+      if (etag === null) return;
+      const m = await getSync(p.id);
+      if (etag === '' || etag === m?.etag) return;
+      const g = await srvGet(p.id);
+      if (!g || get().project?.id !== p.id || peekSync(p.id)?.dirty || saveTimer) return;
+      knownServerName.set(g.project.id, g.project.name);
+      await localSaveProject(g.project);
+      await setSync(p.id, { etag: g.etag, dirty: false, base: g.project });
+      adopt(g.project);
+      set({ projectList: upsertList(get().projectList, g.project) });
+      get().notify('다른 기기에서 바뀐 내용을 불러왔어요');
+    } finally {
+      pulling = false;
     }
-    const etag = await srvStat(p.id);
-    if (etag === null) return;
-    const m = await getSync(p.id);
-    if (etag === '' || etag === m?.etag) return;
-    const g = await srvGet(p.id);
-    if (!g || get().project?.id !== p.id || peekSync(p.id)?.dirty || saveTimer) return;
-    await localSaveProject(g.project);
-    await setSync(p.id, { etag: g.etag, dirty: false, base: g.project });
-    adopt(g.project);
-    set({ projectList: upsertList(get().projectList, g.project) });
-    get().notify('다른 기기에서 바뀐 내용을 불러왔어요');
   };
 
   const startServerWatch = () => {
@@ -438,11 +502,16 @@ export const useStore = create<State>((set, get) => {
     window.addEventListener('pagehide', () => void get().syncNow());
     window.addEventListener('focus', () => void pullRemote(true));
     window.addEventListener('online', () => {
+      pushFailures = 0;
       const p = get().project;
       if (p && peekSync(p.id)?.dirty) schedulePush(true);
-      void pullRemote(true);
+      void pullRemote(true, true);
     });
-    setInterval(() => document.visibilityState === 'visible' && void pullRemote(false), 90000);
+    setInterval(() => {
+      if (document.visibilityState === 'visible' && Date.now() - lastPullAt >= POLL_INTERVAL_MS) {
+        void pullRemote(false);
+      }
+    }, POLL_INTERVAL_MS);
   };
 
   const upsertList = (list: State['projectList'], p: Project) => {
@@ -721,9 +790,13 @@ export const useStore = create<State>((set, get) => {
     setActiveVersion: (id) => {
       if (get().project?.activeVersionId === id) return;
       useScene.getState().captureThumb?.();
-      get().mutate((p) => {
-        p.activeVersionId = id;
-      }, false);
+      get().mutate(
+        (p) => {
+          p.activeVersionId = id;
+        },
+        false,
+        true,
+      );
       set({ selection: [], past: [], future: [] });
     },
     newVersion: (name, fromId) => {
@@ -770,7 +843,11 @@ export const useStore = create<State>((set, get) => {
           pushTimer = null;
           pushFirstAt = 0;
         }
-        await pushProject(prev).catch(() => 'error');
+        if (retryTimer) {
+          clearTimeout(retryTimer);
+          retryTimer = null;
+        }
+        await pushProject(prev).catch(() => ({ res: 'error' as const }));
       }
       const locals = await localListProjects();
       let p = locals.find((x) => x.id === id) ?? null;
@@ -781,6 +858,7 @@ export const useStore = create<State>((set, get) => {
           if (etag && etag !== m?.etag) {
             const g = await srvGet(id);
             if (g) {
+              knownServerName.set(id, g.project.name);
               await localSaveProject(g.project);
               await setSync(id, { etag: g.etag, dirty: false, base: g.project });
               p = g.project;
@@ -813,6 +891,7 @@ export const useStore = create<State>((set, get) => {
     deleteProject: (id) => {
       const list = get().projectList.filter((x) => x.id !== id);
       set({ projectList: list });
+      knownServerName.delete(id);
       void localDeleteProject(id);
       if (serverOn)
         void srvDelete(id).then((ok) => {
@@ -834,6 +913,7 @@ export const useStore = create<State>((set, get) => {
       await flushLocal();
       const q: Project = withOwnProducts({ ...p, updatedAt: Date.now() });
       registerProducts([q]);
+      knownServerName.delete(q.id);
       if (serverOn) {
         // overwrite the server copy on purpose: build on its current version instead of merging
         const etag = await srvStat(q.id);
@@ -850,9 +930,10 @@ export const useStore = create<State>((set, get) => {
       await get().syncNow();
     },
     syncNow: async () => {
+      pushFailures = 0;
       await flushLocal();
       const p = get().project;
-      if (serverOn && p && peekSync(p.id)?.dirty) schedulePush(true);
+      if (serverOn && p && peekSync(p.id)?.dirty && !pushing) schedulePush(true);
     },
     upsertProduct: (prod) => {
       get().mutate((p) => {

@@ -17,7 +17,7 @@ export interface Storage {
   read(path: string, fresh?: boolean): Promise<StoredFile | null>;
   stat(path: string): Promise<FileStat | null>;
   /** ifMatch: undefined = unconditional, string = only if the current etag equals it. */
-  write(path: string, body: Uint8Array, type: string, ifMatch?: string): Promise<{ etag: string }>;
+  write(path: string, body: Uint8Array, type: string, ifMatch?: string, cacheMaxAge?: number): Promise<{ etag: string }>;
   remove(path: string): Promise<void>;
   listPrefix(prefix: string): Promise<FileStat[]>;
 }
@@ -65,14 +65,14 @@ const blobStorage = (c: BlobCreds): Storage => ({
       throw e;
     }
   },
-  async write(path, body, type, ifMatch) {
+  async write(path, body, type, ifMatch, cacheMaxAge) {
     try {
       const r = await put(path, new Blob([body], { type }), {
         access: 'private',
         contentType: type,
         addRandomSuffix: false,
         allowOverwrite: true,
-        cacheControlMaxAge: 60,
+        cacheControlMaxAge: cacheMaxAge ?? 60,
         ...(ifMatch ? { ifMatch } : {}),
         ...c,
       });

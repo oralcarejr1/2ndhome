@@ -54,6 +54,7 @@ describe('version switching and quiet thumbnail persistence', () => {
     const st = useStore.getState();
     expect(captureThumb).toHaveBeenCalledTimes(1);
     expect(st.project?.activeVersionId).toBe('v-alt');
+    expect(st.saveState).toBe('saved');
     expect(st.selection).toEqual([]);
     expect(st.past).toEqual([]);
     expect(st.future).toEqual([]);

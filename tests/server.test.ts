@@ -193,3 +193,99 @@ describe('blob credentials', () => {
     }
   });
 });
+
+describe('blob operation efficiency', () => {
+  function countingStorage() {
+    const base = memStorage();
+    const calls = { read: [] as string[], stat: [] as string[], write: [] as { path: string; cacheMaxAge?: number }[], listPrefix: [] as string[] };
+    const storage: Storage = {
+      read(p, fresh) {
+        calls.read.push(p);
+        return base.read(p, fresh);
+      },
+      stat(p) {
+        calls.stat.push(p);
+        return base.stat(p);
+      },
+      write(p, body, type, ifMatch, cacheMaxAge) {
+        calls.write.push({ path: p, cacheMaxAge });
+        return base.write(p, body, type, ifMatch, cacheMaxAge);
+      },
+      remove: (p) => base.remove(p),
+      listPrefix(prefix) {
+        calls.listPrefix.push(prefix);
+        return base.listPrefix(prefix);
+      },
+    };
+    return { storage, calls };
+  }
+
+  it('lists projects from index.json + stat() without calling listPrefix(), and falls back on rescan=1', async () => {
+    const { storage, calls } = countingStorage();
+    setStorage(storage);
+    try {
+      const putRes = await projects.fetch(req('/api/projects?id=home1', { method: 'PUT', body: project('home1', '우리 집'), headers: { 'x-base-etag': 'none' } }));
+      expect(putRes.status).toBe(200);
+      const { etag } = await putRes.json();
+
+      calls.listPrefix.length = 0;
+      calls.stat.length = 0;
+      const listRes = await projects.fetch(req('/api/projects'));
+      expect(listRes.status).toBe(200);
+      expect((await listRes.json()).list).toEqual([expect.objectContaining({ id: 'home1', name: '우리 집', etag })]);
+      expect(calls.listPrefix).toEqual([]);
+      expect(calls.stat).toEqual(['v1/projects/home1.json']);
+
+      const rescanRes = await projects.fetch(req('/api/projects?rescan=1'));
+      expect(rescanRes.status).toBe(200);
+      expect(calls.listPrefix).toHaveLength(1);
+    } finally {
+      setStorage(memStorage());
+    }
+  });
+
+  it('skips reading index.json on PUT when x-index-skip is sent for an existing project', async () => {
+    const { storage, calls } = countingStorage();
+    setStorage(storage);
+    try {
+      const first = await projects.fetch(req('/api/projects?id=home2', { method: 'PUT', body: project('home2', '둘째 집'), headers: { 'x-base-etag': 'none' } }));
+      const { etag } = await first.json();
+
+      calls.read.length = 0;
+      calls.write.length = 0;
+      const second = await projects.fetch(
+        req('/api/projects?id=home2', {
+          method: 'PUT',
+          body: project('home2', '둘째 집', { note: 'edited' }),
+          headers: { 'x-base-etag': etag, 'x-index-skip': '1' },
+        }),
+      );
+      expect(second.status).toBe(200);
+      expect(calls.read).toEqual([]);
+      expect(calls.write.map((w) => w.path)).toEqual(['v1/projects/home2.json']);
+    } finally {
+      setStorage(memStorage());
+    }
+  });
+
+  it('deduplicates identical file uploads and stores immutable files with a 1-year CDN cache TTL', async () => {
+    const { storage, calls } = countingStorage();
+    setStorage(storage);
+    try {
+      const img = new Uint8Array([137, 80, 78, 71, 10, 20, 30]);
+      const up1 = await files.fetch(req('/api/files', { method: 'POST', body: img, headers: { 'content-type': 'image/png' } }));
+      expect(up1.status).toBe(200);
+      const { id: id1 } = await up1.json();
+      expect(calls.write).toHaveLength(1);
+      expect(calls.write[0].cacheMaxAge).toBe(31_536_000);
+
+      const up2 = await files.fetch(req('/api/files', { method: 'POST', body: img, headers: { 'content-type': 'image/png' } }));
+      expect(up2.status).toBe(200);
+      const { id: id2 } = await up2.json();
+      expect(id2).toBe(id1);
+      expect(calls.write).toHaveLength(1);
+    } finally {
+      setStorage(memStorage());
+    }
+  });
+});

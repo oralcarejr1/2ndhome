@@ -103,11 +103,13 @@ export async function srvStat(id: string): Promise<string | null> {
   }
 }
 
-export async function srvPut(p: Project, base: string | 'none'): Promise<PutResult> {
+export async function srvPut(p: Project, base: string | 'none', opts?: { skipIndex?: boolean }): Promise<PutResult> {
   try {
+    const headers: Record<string, string> = { ...W, 'content-type': 'application/json', 'x-base-etag': base };
+    if (opts?.skipIndex && base && base !== 'none') headers['x-index-skip'] = '1';
     const r = await call(`/api/projects?id=${encodeURIComponent(p.id)}`, {
       method: 'PUT',
-      headers: { ...W, 'content-type': 'application/json', 'x-base-etag': base },
+      headers,
       body: JSON.stringify(p),
     });
     if (r.ok) return { ok: true, etag: ((await r.json()) as { etag: string }).etag };

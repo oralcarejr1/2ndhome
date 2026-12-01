@@ -29,7 +29,20 @@ async function handle(req: Request): Promise<Response> {
   const id = q.get('id');
 
   if (req.method === 'GET' && !id) {
-    const [files, idx] = await Promise.all([s.listPrefix(projectPath('').replace(/\.json$/, '')), readIndex(s)]);
+    const rescan = q.get('rescan') === '1';
+    const idx = await readIndex(s);
+    if (!rescan && idx.etag) {
+      // Avoid list() (a Vercel Blob Advanced Operation) by reading index.json + head() per project.
+      const stats = await Promise.all(
+        idx.list.map(async (x) => {
+          const st = await s.stat(projectPath(x.id));
+          return st ? { id: x.id, name: x.name, etag: st.etag, at: st.at } : null;
+        }),
+      );
+      const list = stats.filter((x): x is NonNullable<typeof x> => !!x).sort((a, b) => b.at - a.at);
+      return json({ list });
+    }
+    const files = await s.listPrefix(projectPath('').replace(/\.json$/, ''));
     const names = new Map(idx.list.map((x) => [x.id, x.name]));
     const list = files
       .filter((f) => f.path !== INDEX_PATH && f.path.endsWith('.json'))
@@ -76,13 +89,16 @@ async function handle(req: Request): Promise<Response> {
       const cur = await s.stat(projectPath(id));
       return json({ error: 'conflict', etag: cur?.etag ?? null }, 409);
     }
-    await updateIndex(s, (list) => {
-      const hit = list.find((x) => x.id === id);
-      if (hit && hit.name === name) return null;
-      if (hit) hit.name = name;
-      else list.push({ id, name });
-      return list;
-    });
+    const skipIndex = req.headers.get('x-index-skip') === '1' && !!base && base !== 'none';
+    if (!skipIndex) {
+      await updateIndex(s, (list) => {
+        const hit = list.find((x) => x.id === id);
+        if (hit && hit.name === name) return null;
+        if (hit) hit.name = name;
+        else list.push({ id, name });
+        return list;
+      });
+    }
     return json({ etag });
   }
 
