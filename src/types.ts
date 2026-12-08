@@ -135,8 +135,11 @@ export interface Product {
 
 export interface ModelAsset {
   blobId: string;
-  format: 'glb' | 'gltf' | 'obj' | 'fbx' | 'stl';
+  /** dae = COLLADA, kmz = SketchUp/Google Earth KMZ, zip = archive holding a model + its textures (e.g. 3D Warehouse COLLADA download) */
+  format: 'glb' | 'gltf' | 'obj' | 'fbx' | 'stl' | 'dae' | 'kmz' | 'zip';
   fileName: string;
+  /** where the model was downloaded from (e.g. its 3D Warehouse page) */
+  sourceUrl?: string;
   fit: 'stretch' | 'uniform';
   rotX: number; // degrees, to fix Z-up models
   rotY: number; // degrees, to fix front direction
