@@ -1195,6 +1195,9 @@ input[type='checkbox'] {
   cursor: pointer;
   white-space: nowrap;
 }
+a.btn-secondary {
+  text-decoration: none;
+}
 .btn-secondary:hover:not(:disabled) {
   background: var(--surface-hover);
   border-color: var(--border-strong);

@@ -1,10 +1,12 @@
 import { OrbitControls } from '@react-three/drei';
 import { Canvas } from '@react-three/fiber';
-import { ChevronDown, ChevronUp, Image as ImageIcon, Sparkles, Upload } from 'lucide-react';
+import { ChevronDown, ChevronUp, ExternalLink, Image as ImageIcon, Search, Sparkles, Upload } from 'lucide-react';
 import { useEffect, useMemo, useState } from 'react';
 import { CATEGORIES } from '../catalog/categories';
 import { fmtWon, uid } from '../lib/geometry';
-import { detectFormat, loadRaw, measureRaw } from '../lib/modelLoader';
+import { detectFormat, loadRaw, measureRaw, MODEL_ACCEPT } from '../lib/modelLoader';
+import { openModelArchive } from '../lib/modelArchive';
+import { cleanSourceUrl, warehouseSearchUrl } from '../lib/warehouse';
 import {
   extractProductUrl,
   MODEL_FOR_CATEGORY,
@@ -361,15 +363,30 @@ export function ProductEditor({ base, importUrl, onClose }: { base?: Product; im
   };
 
   const onFile = async (f: File) => {
+    if (/\.skp$/i.test(f.name)) {
+      return setErr(
+        'SketchUp(.skp) 파일은 바로 읽을 수 없어요 — SketchUp에서 열어 파일 → 내보내기 → 3D 모델 → GLB(또는 COLLADA .dae)로 저장해 올리거나, 3D Warehouse에서 COLLADA·KMZ 형식으로 받아 주세요',
+      );
+    }
     const fmt = detectFormat(f.name);
-    if (!fmt) return setErr('GLB, GLTF(단일 파일), OBJ, FBX, STL 파일을 지원해요');
+    if (!fmt) return setErr('GLB, GLTF(단일 파일), OBJ, FBX, STL, COLLADA(.dae), KMZ, ZIP(모델+텍스처) 파일을 지원해요');
+    if (fmt === 'zip' || fmt === 'kmz') {
+      try {
+        openModelArchive(await f.arrayBuffer());
+      } catch (e) {
+        return setErr(e instanceof Error && /3D 모델/.test(e.message) ? e.message : '압축 파일을 열지 못했어요');
+      }
+    }
     setErr('');
     const { id: blobId, synced } = await storeFile(f);
     if (!synced && useStore.getState().sync === 'server') {
       notify('4MB가 넘는 3D 파일은 이 기기에만 저장돼요 — 다른 기기에서는 기본 모양으로 보여요');
     }
-    const asset: ModelAsset = { blobId, format: fmt, fileName: f.name, fit: 'stretch', rotX: 0, rotY: 0, keepMaterials: true };
-    setP((x) => ({ ...x, asset }));
+    setP((x) => {
+      const asset: ModelAsset = { blobId, format: fmt, fileName: f.name, fit: 'stretch', rotX: 0, rotY: 0, keepMaterials: true };
+      if (x.asset?.sourceUrl) asset.sourceUrl = x.asset.sourceUrl;
+      return { ...x, asset };
+    });
   };
 
   const save = (place: boolean) => {
@@ -651,10 +668,34 @@ export function ProductEditor({ base, importUrl, onClose }: { base?: Product; im
           </label>
 
           <div className="insp-label" style={{ marginTop: 12 }}>3D 파일 (선택)</div>
-          <label className="btn-secondary">
-            <Upload size={14} /> {p.asset ? p.asset.fileName : 'GLB · GLTF · OBJ · FBX · STL 올리기'}
-            <input type="file" hidden accept=".glb,.gltf,.obj,.fbx,.stl" onChange={(e) => e.target.files?.[0] && onFile(e.target.files[0])} />
-          </label>
+          <div className="row">
+            <label className="btn-secondary">
+              <Upload size={14} /> {p.asset ? p.asset.fileName : 'GLB · GLTF · OBJ · FBX · STL · DAE · KMZ · ZIP 올리기'}
+              <input
+                type="file"
+                hidden
+                accept={MODEL_ACCEPT + ',.skp'}
+                onChange={(e) => {
+                  const f = e.target.files?.[0];
+                  e.target.value = '';
+                  if (f) void onFile(f);
+                }}
+              />
+            </label>
+            <a
+              className="btn-secondary"
+              href={warehouseSearchUrl(p)}
+              target="_blank"
+              rel="noreferrer"
+              title="제품 이름으로 SketchUp 3D Warehouse를 새 탭에서 검색해요"
+            >
+              <Search size={14} /> 3D Warehouse에서 찾기
+            </a>
+          </div>
+          <p className="note">
+            3D Warehouse에서는 <b>COLLADA(ZIP)</b>나 <b>KMZ</b>로 받아 그대로 올리면 텍스처까지 들어가요. SketchUp(.skp)만 있으면 SketchUp에서 GLB로
+            내보낸 뒤 올려 주세요. 받은 모델은 이 집 계획에만 쓰고 다른 곳에 다시 배포하지 마세요.
+          </p>
           {p.asset && (
             <div className="tool-card" style={{ marginTop: 8 }}>
               <div className="grid2">
@@ -713,6 +754,27 @@ export function ProductEditor({ base, importUrl, onClose }: { base?: Product; im
                   </div>
                 </div>
               )}
+              <Field label="모델 출처 링크 (선택)">
+                <div className="row">
+                  <input
+                    className="inp"
+                    placeholder="https://3dwarehouse.sketchup.com/model/…"
+                    defaultValue={p.asset.sourceUrl ?? ''}
+                    key={p.asset.blobId}
+                    onBlur={(e) => {
+                      const raw = e.target.value.trim();
+                      const sourceUrl = cleanSourceUrl(raw);
+                      if (raw && !sourceUrl) return setErr('모델 출처 링크는 http(s) 주소로 입력하세요');
+                      setP((x) => (x.asset ? { ...x, asset: { ...x.asset, sourceUrl } } : x));
+                    }}
+                  />
+                  {p.asset.sourceUrl && (
+                    <a className="btn-link-icon" href={p.asset.sourceUrl} target="_blank" rel="noreferrer" title="모델 출처 열기" aria-label="모델 출처 열기">
+                      <ExternalLink size={13} />
+                    </a>
+                  )}
+                </div>
+              </Field>
               <p className="note">3D 파일은 이 기기에만 저장돼요(계정 동기화 안 됨). 다른 기기에선 상자로 보여요.</p>
             </div>
           )}
