@@ -152,11 +152,12 @@ export interface Issue {
 }
 
 /** Collisions & placement problems per item id. */
-export function computeIssues(project: Project, v: Version): Map<string, Issue[]> {
+export function computeIssues(project: Project, v: Version, onlyId?: string): Map<string, Issue[]> {
   const plan = project.plan;
   const res = resolveItems(project, v);
   const map = new Map<string, Issue[]>();
   const push = (id: string, i: Issue) => {
+    if (onlyId && id !== onlyId) return;
     const a = map.get(id) ?? [];
     if (!a.some((x) => x.msg === i.msg)) a.push(i);
     map.set(id, a);
@@ -166,7 +167,8 @@ export function computeIssues(project: Project, v: Version): Map<string, Issue[]
   const doors = plan.openings.map((o) => ({ o, poly: doorSwingPoly(plan, o) })).filter((x) => x.poly) as { o: Opening; poly: Vec2[] }[];
   for (let i = 0; i < res.length; i++) {
     const A = res[i];
-    if (PASS_THROUGH_MODELS.has(A.prod.model)) continue;
+    // An interactive preview checks just its candidate against the room and the existing items.
+    if (onlyId && A.it.id !== onlyId) continue;
     // walls
     for (const wp of walls) {
       if (polyOverlap(A.poly, wp) > 0.6) {
@@ -181,6 +183,7 @@ export function computeIssues(project: Project, v: Version): Map<string, Issue[]
     }
     // ceiling
     if (A.y1 > plan.ceiling + 0.5) push(A.it.id, { level: 'bad', msg: `천장(${plan.ceiling}cm)보다 높음` });
+    if (PASS_THROUGH_MODELS.has(A.prod.model)) continue;
     // door swings
     if (A.y0 < 200) {
       for (const dr of doors) {
@@ -188,7 +191,8 @@ export function computeIssues(project: Project, v: Version): Map<string, Issue[]
       }
     }
     // other items
-    for (let j = i + 1; j < res.length; j++) {
+    for (let j = onlyId ? 0 : i + 1; j < res.length; j++) {
+      if (i === j) continue;
       const B = res[j];
       if (PASS_THROUGH_MODELS.has(B.prod.model)) continue;
       if (A.it.locked && B.it.locked) continue;
@@ -201,8 +205,8 @@ export function computeIssues(project: Project, v: Version): Map<string, Issue[]
       if (polyOverlap(A.poly, B.poly) > 0.6) {
         const na = A.it.label || A.prod.name;
         const nb = B.it.label || B.prod.name;
-        push(A.it.id, { level: 'bad', msg: `${nb}와(과) 겹침` });
-        push(B.it.id, { level: 'bad', msg: `${na}와(과) 겹침` });
+        push(A.it.id, { level: 'bad', msg: `겹침 · ${nb}` });
+        push(B.it.id, { level: 'bad', msg: `겹침 · ${na}` });
       }
     }
     // clearance zones (use space)

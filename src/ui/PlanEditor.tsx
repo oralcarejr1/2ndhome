@@ -19,12 +19,10 @@ import {
 } from 'lucide-react';
 import { useEffect, useLayoutEffect, useMemo, useRef, useState } from 'react';
 import { createPortal } from 'react-dom';
-import { defaultElev } from '../catalog/products';
+import { clearPreview, commitPlacement, previewPlacement, usePlacementSurface } from '../scene/placement';
 import { computeIssues, doorSwingPoly, resolveItems, type Issue } from '../lib/analysis';
 import { add, bboxOf, closestOnSeg, dist, localToWorld, mul, norm, normDeg, pointInPoly, polyArea, polyCentroid, pyeong, rad2deg, snap, sub, uid, wallPoly } from '../lib/geometry';
 import { mirrorProject, type MirrorAxis } from '../lib/mirror';
-import { snapFloorItem, type SnapGuide } from '../lib/snap';
-import { canStack, hostBodies, pickSupport } from '../lib/stack';
 import { computePinchViewBox, dragThreshold, tapThreshold } from '../lib/touch';
 import { useImageUrl } from '../scene/ItemMesh';
 import { camForward, useScene } from '../scene/sceneState';
@@ -149,7 +147,7 @@ export function PlanEditor({
   const [calib, setCalib] = useState<Vec2[]>([]);
   const [calibLen, setCalibLen] = useState(300);
   const [roomWalls, setRoomWalls] = useState(plan.walls.length === 0);
-  const [guides2d, setGuides2d] = useState<SnapGuide[]>([]);
+  const guides2d = useScene((s) => s.guides);
   const [rotReadout, setRotReadout] = useState<{ x: number; z: number; rot: number } | null>(null);
   const underUrl = useImageUrl(plan.underlay ? { id: 'u', kind: 'image', blobId: plan.underlay.blobId, title: '', note: '', tags: [], createdAt: 0 } : undefined);
   const [underSize, setUnderSize] = useState<{ w: number; h: number } | null>(null);
@@ -256,7 +254,7 @@ export function PlanEditor({
     origVb: typeof vb;
     aspect: number;
   }>(null);
-  const lookup = (pid: string) => getProduct(pid, project);
+  usePlacementSurface(true, (e) => { const p = toPlan(e); return { at: () => p }; });
 
   const clearDrag = (cancel = true) => {
     const d = drag.current;
@@ -266,7 +264,6 @@ export function PlanEditor({
     if (cancel && d.kind === 'pan' && d.moved) setVb(d.orig as typeof vb);
     if (d.moved) useScene.getState().set({ dragging: false, guides: [], stackOn: null, moveOrigin: null });
     svgRef.current?.classList.remove('moving');
-    setGuides2d([]);
     setRotReadout(null);
   };
   useEffect(() => {
@@ -324,18 +321,7 @@ export function PlanEditor({
     if (!editing && e.button === 0 && (st.placing || st.placingPerson)) {
       const g = useScene.getState().ghost;
       if (st.placing) {
-        const prod = getProduct(st.placing.productId, project);
-        if (prod) {
-          const x = g?.x ?? p[0];
-          const z = g?.z ?? p[1];
-          const rot = g?.rot ?? 0;
-          const y = g?.y ?? defaultElev(prod, plan.ceiling);
-          st.addItem(st.placing.productId, x, z, { rot, y, dims: st.placing.dims, params: st.placing.params });
-          if (!e.shiftKey) {
-            st.cancelPlacing();
-            setGuides2d([]);
-          }
-        }
+        commitPlacement(e, e.shiftKey);
       } else if (st.placingPerson) {
         st.addPerson(st.placingPerson, g?.x ?? p[0], g?.z ?? p[1]);
         useScene.getState().set({ ghost: null });
@@ -468,27 +454,7 @@ export function PlanEditor({
     // Update 2D ghost footprint while placing
     if (!editing && (st.placing || st.placingPerson)) {
       if (st.placing) {
-        const prod = getProduct(st.placing.productId, project);
-        if (prod) {
-          const dims = st.placing.dims ?? prod.dims;
-          const prevRot = useScene.getState().ghost?.rot ?? 0;
-          const manual = useScene.getState().ghostManualRot;
-          // over a desk / cabinet: put it on top (S: keep it on the floor)
-          if (!held.free && canStack(prod, dims.h)) {
-            const hit = pickSupport(hostBodies(v.items, lookup), () => p, { prod, ...dims }, prevRot, plan.ceiling, { faceHost: !manual });
-            if (hit) {
-              useScene.getState().set({ ghost: { x: hit.x, z: hit.z, y: hit.y, rot: hit.rot, valid: true }, stackOn: hit.host.it.label || hit.host.prod.name });
-              setGuides2d([]);
-              return;
-            }
-          }
-          const others = v.items.filter((i) => !i.hidden);
-          const sn = held.free
-            ? { x: p[0], z: p[1], rot: prevRot, guides: [] }
-            : snapFloorItem(project, dims, p[0], p[1], prevRot, others, st.snap, { autoOrient: manual ? 'none' : 'faceRoom' });
-          useScene.getState().set({ ghost: { x: sn.x, z: sn.z, y: defaultElev(prod, plan.ceiling), rot: sn.rot, valid: true }, stackOn: null });
-          setGuides2d(sn.guides);
-        }
+        previewPlacement(e);
       } else {
         useScene.getState().set({ ghost: { x: p[0], z: p[1], y: 0, rot: 0, valid: true } });
       }
@@ -532,9 +498,9 @@ export function PlanEditor({
     }
     if (d.kind === 'furn') {
       const move = d.move;
-      if (move) setGuides2d(translate(move, () => [
+      if (move) translate(move, () => [
         move.origin.x + p[0] - d.start[0], move.origin.z + p[1] - d.start[1],
-      ], e.shiftKey));
+      ], e.shiftKey);
       return;
     }
     const dx = snap(p[0] - d.start[0], grid);
@@ -648,7 +614,7 @@ export function PlanEditor({
       if (e.key === 'Escape') {
         if (!editing) {
           // Stay in furniture mode when editing === false (fixes 2D drag breakage on Esc)
-          setGuides2d([]);
+          useScene.getState().set({ guides: [] });
           return;
         }
         setDraft([]);
@@ -969,7 +935,7 @@ export function PlanEditor({
   return (
     <>
       <div className="plan-stage">
-        <div className="plan-tools-wrap">
+        <div className="plan-tools-wrap" style={placing || placingPerson ? { display: 'none' } : undefined}>
           <div className="plan-tools">
             <div className="tool-group">
               <button className={!editing ? 'on' : ''} onClick={() => onToggleEdit(false)} data-tip="가구를 끌어 옮기기">
@@ -1068,6 +1034,7 @@ export function PlanEditor({
         </div>
 
         <svg
+          onPointerLeave={() => { if (placing) clearPreview(); }}
           ref={svgRef}
           viewBox={`${vb.x} ${vby} ${vb.w} ${vbh}`}
           onPointerDown={onDown}
@@ -1211,8 +1178,8 @@ export function PlanEditor({
             <g style={{ pointerEvents: 'none' }}>
               <polygon
                 points={ghostPoly.map((q) => q.join(',')).join(' ')}
-                fill={P.accentSoft}
-                stroke={P.accent}
+                fill={ghost.valid ? P.accentSoft : '#e5484d33'}
+                stroke={ghost.valid ? P.accent : '#e5484d'}
                 strokeWidth={2 * px}
                 strokeDasharray={`${5 * px} ${3 * px}`}
               />
@@ -1223,7 +1190,7 @@ export function PlanEditor({
                 fontWeight={600}
                 textAnchor="middle"
                 dominantBaseline="central"
-                fill={P.accent}
+                fill={ghost.valid ? P.accent : '#e5484d'}
                 paintOrder="stroke"
                 stroke={P.wallHalo}
                 strokeWidth={3 * px}

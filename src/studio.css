@@ -298,3 +298,15 @@ button svg.chevron, .icon-xs > svg, .tile-mini-btn > svg.lucide { width: 13px; h
 
 .plan-stage svg.moving, .plan-stage svg.moving *, .studio-root.hold-pan .drawing :is(canvas, .plan-stage > svg, .plan-stage > svg *):active { cursor:grabbing !important; }
 .studio-root.hold-pan .drawing :is(canvas, .plan-stage > svg, .plan-stage > svg *) { cursor:grab !important; }
+
+/* Drags keep the tile's pointer capture even when the mobile sheet moves out of the way. */
+.studio-root .catalog-tile { cursor:grab; user-select:none; -webkit-user-select:none; }
+.tile-grip { position:absolute; top:4px; left:4px; width:32px; height:32px; display:grid; place-items:center; touch-action:none; background:var(--surface); border-radius:var(--radius); z-index:2; }
+.catalog-tile-meta:focus-visible { outline:2px solid var(--accent); outline-offset:-2px; }
+.catalog-drag, .catalog-drag * { cursor:grabbing !important; }
+.catalog-drag :is(.studio-tip,.selection-bar,.viewport-hud,.camera-bar) { visibility:hidden; }
+.catalog-drag .place-hint { pointer-events:none; }
+.catalog-drag .place-hint-acts { display:none; }
+.catalog-drag.sheet-open :is(.left-panel,.sheet-backdrop,.mobile-tabs) { opacity:0; pointer-events:none; }
+.studio-root .place-hint { max-width:calc(100% - 24px); white-space:normal; font-variant-numeric:tabular-nums; }
+.place-hint[data-invalid=true] { background:#be3541; }

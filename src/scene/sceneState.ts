@@ -7,6 +7,7 @@ export interface Ghost {
   y: number;
   rot: number;
   valid: boolean;
+  reason?: string;
 }
 
 export interface SavedCamera {

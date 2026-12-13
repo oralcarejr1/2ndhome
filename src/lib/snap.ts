@@ -281,7 +281,7 @@ export function findFreeSpot(
   const isOk = (x: number, z: number) => {
     if (rooms.length && !rooms.some((r) => pointInPoly([x, z], r))) return false;
     const probe: PlacedItem = { id: testId, productId: prod.id, x, z, y, rot };
-    const issues = computeIssues(project, { ...v, items: [...v.items, probe] });
+    const issues = computeIssues(project, { ...v, items: [...v.items, probe] }, testId);
     const mine = issues.get(testId);
     return !mine || !mine.some((i) => i.level === 'bad');
   };

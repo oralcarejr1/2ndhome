@@ -1,5 +1,6 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { sampleProject } from '../src/catalog/seed';
+import { computeIssues } from '../src/lib/analysis';
 import { parseNumber } from '../src/lib/numeric';
 import { activeVersion, useStore } from '../src/store/store';
 
@@ -108,5 +109,30 @@ describe('edit sessions', () => {
     state().undo();
     expect(state().project).toBe(before);
     expect(state().toast).toBeNull();
+  });
+});
+
+
+describe('placement preview', () => {
+  it('matches full validation when the new piece comes after the obstacle', () => {
+    const p = sampleProject();
+    const v = p.versions[0];
+    const probe = { ...v.items[0], id: 'probe', locked: false };
+    const scene = { ...v, items: [...v.items, probe] };
+    const result = computeIssues(p, scene, probe.id);
+    expect([...result.keys()]).toEqual([probe.id]);
+    expect(result.get(probe.id)).toEqual(computeIssues(p, scene).get(probe.id));
+    expect(result.get(probe.id)?.some((issue) => issue.level === 'bad')).toBe(true);
+  });
+
+  it('flags outside placements and ignores hidden pieces', () => {
+    const p = sampleProject();
+    const v = p.versions[0];
+    const probe = { ...v.items[0], id: 'probe', locked: false };
+    const items = [{ ...v.items[0], hidden: true }, probe];
+    const issues = () => computeIssues(p, { ...v, items }, probe.id).get(probe.id) ?? [];
+    expect(issues().some((issue) => issue.level === 'bad')).toBe(false);
+    probe.x = -1e5;
+    expect(issues().some((issue) => issue.msg.includes('밖'))).toBe(true);
   });
 });

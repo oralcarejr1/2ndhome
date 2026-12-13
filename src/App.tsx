@@ -1,4 +1,5 @@
 import { held } from './scene/drag';
+import { refreshPlacement } from './scene/placement';
 import { EditRange } from './ui/Numeric';
 import { Presence, Tooltips, useDismiss as useOutsideClose, usePanelLayout } from './ui/Chrome';
 import { Ellipsis, Focus, Maximize, MousePointer2, Wallet, RotateCcw, Navigation } from 'lucide-react';
@@ -36,7 +37,7 @@ import { useEffect, useMemo, useRef, useState } from 'react';
 import { SelectionTools } from './ui/SelectionTools';
 import { focusSelection } from './scene/selection';
 import { anthro, ideals } from './lib/ergonomics';
-import { fmtWon, normDeg } from './lib/geometry';
+import { fmtWon } from './lib/geometry';
 import { isTouchOnlyDevice, type SheetDetent } from './lib/touch';
 import { requestCamera, useScene } from './scene/sceneState';
 import { Viewport } from './scene/Viewport';
@@ -114,6 +115,9 @@ function Studio() {
   const [leftTab, setLeftTab] = useState<LeftTab>('catalog');
   const [splitMood, setSplitMood] = useState(false);
   const [editPlan, setEditPlan] = useState(false);
+  useEffect(() => {
+    if (placing || placingPerson) setEditPlan(false);
+  }, [placing, placingPerson]);
   const [planPanelEl, setPlanPanelEl] = useState<HTMLDivElement | null>(null);
   const [compare, setCompare] = useState(false);
   const [editor, setEditor] = useState<{ base?: Product; importUrl?: string } | null>(null);
@@ -283,7 +287,7 @@ function Studio() {
               {leftTab === 'catalog' && (
                 <CatalogPanel
                   isMobile={isMobile}
-                  onPlaced={isMobile ? closeMobileSheet : undefined}
+                  onPlaced={() => { setEditPlan(false); if (isMobile) closeMobileSheet(); }}
                   onCustom={(base, importUrl) => setEditor({ base, importUrl })}
                 />
               )}
@@ -615,6 +619,7 @@ function PlaceHint({ isMobile }: { isMobile: boolean }) {
   const measures = useScene((s) => s.measures);
   const measureStart = useScene((s) => s.measureStart);
   const stackOn = useScene((s) => s.stackOn);
+  const ghost = useScene((s) => s.ghost);
   const dragging = useScene((s) => s.dragging);
   const project = useStore((s) => s.project)!;
   if (!placing && !placingPerson && !measure) {
@@ -629,15 +634,12 @@ function PlaceHint({ isMobile }: { isMobile: boolean }) {
   }
   const name = placing ? getProduct(placing.productId, project)?.name : '';
   return (
-    <div className="place-hint">
+    <div className="place-hint" data-invalid={!!ghost && !ghost.valid}>
       <Crosshair size={13} />
       <span>
-        {placing &&
-          (isMobile
-            ? `${name} — 놓을 곳을 탭하세요`
-            : stackOn
-              ? `${name} — ${stackOn} 위에 놓기 · 클릭 · S 바닥에 놓기 · R 회전`
-              : `${name} — 놓을 곳 클릭 · R 회전 · Shift+클릭 연속 배치`)}
+        {placing && (ghost
+          ? `${Math.round(ghost.rot)}° · ${ghost.reason ?? (stackOn ? stackOn + ' 위' : '배치 가능')}${isMobile ? '' : ' · R 회전'}`
+          : `${name} · ${isMobile ? '놓을 곳을 탭하세요' : '위치를 선택하세요 · Shift 연속 배치'}`)}
         {placingPerson && (isMobile ? '사람을 세울 곳을 탭하세요' : '사람을 세울 곳을 클릭')}
         {measure &&
           (isMobile
@@ -744,6 +746,7 @@ function ShotModal() {
 
 function Help({ onClose, isMobile }: { onClose: () => void; isMobile: boolean }) {
   const touchGuide: [string, string][] = [
+    ['카탈로그 손잡이', '원하는 곳으로 가구를 끌어 놓기'],
     ['가구 1번 탭 → 드래그', '선택 후 이동 · 파란 회전 원으로 각도 조절'],
     ['한 손가락 드래그', '3D 시점 회전 · 2D 평면 이동 (미선택 가구는 건드리지 않음)'],
     ['두 손가락 핀치', '3D / 2D 확대·축소 및 화면 이동'],
@@ -752,6 +755,7 @@ function Help({ onClose, isMobile }: { onClose: () => void; isMobile: boolean })
     ['하단 시트 상단 바', '위·아래로 끌어 크기 조절(반/전체) 또는 닫기'],
   ];
   const shortcuts: [string, string][] = [
+    ['카탈로그 클릭 / 드래그', '자동 배치 / 직접 배치 · R 회전 · Esc 취소'],
     ['드래그 / 파란 고리', '이동 / 회전 · S를 누르면 스냅 해제'],
     ['Option (Alt) + 드래그', '가구 복제 후 이동'],
     ['Shift + 클릭 / 빈 곳 드래그', '다중 선택 / 영역 선택'],
@@ -759,7 +763,7 @@ function Help({ onClose, isMobile }: { onClose: () => void; isMobile: boolean })
     ['F / 더블클릭', '선택에 초점 · 빈 곳은 전체 보기'],
     ['Space + 드래그', '화면 이동'],
     ['책상·수납장 위로 끌기', '책상을 옮기면 위의 물건도 함께 이동 · S로 높이 유지'],
-    ['미선택 영역 드래그 / 우클릭', '3D 카메라 회전 · 평행 이동'],
+    ['빈 곳 드래그 / 오른쪽 드래그', '3D 카메라 회전 · 평행 이동'],
     ['1인칭 바닥·가구 클릭', '바닥으로 걸어가기 · 소파/침대 앉기·눕기'],
     ['R / Shift+R', '선택·배치 가구 90° 회전'],
     ['Q / E', '선택 가구 15° 미세 회전'],
@@ -819,7 +823,7 @@ function useKeys(planEditActive: boolean) {
       document.querySelector('.studio-root')?.classList.toggle('hold-pan', active);
     };
     const release = (e: KeyboardEvent) => {
-      if (e.code === 'KeyS') held.free = false;
+      if (e.code === 'KeyS') { held.free = false; refreshPlacement(); }
       if (e.code === 'Space') pan(false);
       if (e.code.startsWith('Arrow') || e.code.startsWith('Page')) end();
     };
@@ -835,7 +839,7 @@ function useKeys(planEditActive: boolean) {
       const mod = e.ctrlKey || e.metaKey;
       if (useScene.getState().menu) return;
       if (s.view !== 'walk' && s.view !== 'mood' && !mod) {
-        if (e.code === 'KeyS') { held.free = true; return; }
+        if (e.code === 'KeyS') { held.free = true; if (!e.repeat) refreshPlacement(); return; }
         if (e.code === 'Space' && !keyboardNavigation) { e.preventDefault(); pan(true); return; }
       }
       if (e.key === 'Escape' && endKeyEdit) { end(true); return; }
@@ -895,8 +899,8 @@ function useKeys(planEditActive: boolean) {
       }
       if (mod && e.code !== 'KeyD') return;
       if (s.placing && (e.key === 'r' || e.key === 'R')) {
-        const g = useScene.getState().ghost;
-        if (g) useScene.getState().set({ ghost: { ...g, rot: normDeg(g.rot + (e.shiftKey ? 90 : -90)) }, ghostManualRot: true });
+        e.preventDefault();
+        refreshPlacement(e.shiftKey ? 90 : -90);
         return;
       }
       if (planEditRef.current) return;

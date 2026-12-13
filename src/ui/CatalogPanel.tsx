@@ -1,14 +1,15 @@
-import { Box, ExternalLink, Link2, Pencil, Plus, Search, Star, Trash2, X } from 'lucide-react';
-import { useEffect, useMemo, useRef, useState } from 'react';
+import { Box, Grip, ExternalLink, Link2, Pencil, Plus, Search, Star, Trash2, X } from 'lucide-react';
+import { useEffect, useMemo, useRef, useState, type PointerEvent as ReactPointerEvent } from 'react';
 import { CATEGORIES } from '../catalog/categories';
 import { PRODUCTS, productSearchUrl } from '../catalog/products';
 import { fmtWon } from '../lib/geometry';
 import { extractProductUrl } from '../lib/productImport';
 import { getThumb } from '../lib/thumbs';
-import { isTouchOnlyDevice } from '../lib/touch';
+import { dragThreshold, isTouchOnlyDevice } from '../lib/touch';
 import { useStore } from '../store/store';
 import type { CategoryId, Product } from '../types';
-import { beginPlace } from './actions';
+import { clearPreview, commitPlacement, previewPlacement } from '../scene/placement';
+import { beginPlace, placeNow } from './actions';
 
 export function Thumb({ p, size }: { p: Product; size?: number }) {
   const ref = useRef<HTMLDivElement>(null);
@@ -31,7 +32,7 @@ export function Thumb({ p, size }: { p: Product; size?: number }) {
   }, [p]);
   return (
     <div className="catalog-thumb" ref={ref} style={size ? { width: size, height: size } : undefined}>
-      {url ? <img src={url} alt="" /> : <Box size={22} strokeWidth={1.5} aria-hidden="true" />}
+      {url ? <img src={url} alt="" draggable={false} /> : <Box size={22} strokeWidth={1.5} aria-hidden="true" />}
     </div>
   );
 }
@@ -69,6 +70,68 @@ const ORIGINS: { id: Origin; label: string }[] = [
 /** Shortlist tags carried by a home's own products (e.g. "○○ 후보") become catalog chips. */
 const isListTag = (t: string) => t.endsWith('후보');
 
+/** Pointer capture keeps the catalog from interpreting a drop (or a cancelled drag) as a click. */
+function useCatalogDrag(onPlaced?: () => void) {
+  const suppressClick = useRef(false);
+  const cleanup = useRef<() => void>();
+  useEffect(() => () => cleanup.current?.(), []);
+  const down = (e: ReactPointerEvent<HTMLDivElement>, productId: string) => {
+    if (!e.isPrimary || e.button !== 0) return;
+    suppressClick.current = false;
+    const target = e.target as Element;
+    if (target.closest('a,button,.tile-mini-acts')) return;
+    if (e.pointerType === 'touch' && !target.closest('.tile-grip')) return;
+    cleanup.current?.();
+    const { currentTarget: tile, clientX, clientY, pointerId, pointerType } = e;
+    const root = tile.closest('.studio-root');
+    const abort = new AbortController();
+    const options = { signal: abort.signal };
+    const onCanvas = (p: PointerEvent) => !!document.elementFromPoint(p.clientX, p.clientY)?.closest('.drawing canvas, .drawing .plan-stage > svg');
+    let active: ReturnType<typeof useStore.getState>['placing'] = null;
+    let pending = 0;
+    const stop = () => {
+      cancelAnimationFrame(pending);
+      abort.abort();
+      cleanup.current = undefined;
+      root?.classList.remove('catalog-drag');
+      if (active && useStore.getState().placing === active) useStore.getState().cancelPlacing();
+    };
+    cleanup.current = stop;
+    tile.setPointerCapture(pointerId);
+    window.addEventListener('pointermove', (p) => {
+      if (p.pointerId !== pointerId) return;
+      if (!active) {
+        if (Math.hypot(p.clientX - clientX, p.clientY - clientY) < dragThreshold(pointerType)) return;
+        suppressClick.current = true;
+        const s = useStore.getState();
+        if (s.view === 'mood' || s.view === 'walk') s.setView('3d');
+        s.startPlacing(productId);
+        active = useStore.getState().placing;
+        root?.classList.add('catalog-drag');
+      }
+      if (active !== useStore.getState().placing) return stop();
+      cancelAnimationFrame(pending);
+      pending = requestAnimationFrame(() => onCanvas(p) ? previewPlacement(p) : clearPreview());
+    }, options);
+    window.addEventListener('pointerup', (p) => {
+      if (p.pointerId !== pointerId) return;
+      const added = active && active === useStore.getState().placing && onCanvas(p) && commitPlacement(p);
+      stop();
+      if (added) onPlaced?.();
+    }, options);
+    window.addEventListener('keydown', (k) => {
+      if (k.key !== 'Escape' || !active) return;
+      k.preventDefault();
+      k.stopPropagation();
+      stop();
+    }, { ...options, capture: true });
+    window.addEventListener('blur', stop, options);
+    tile.addEventListener('lostpointercapture', stop, options);
+    tile.addEventListener('pointercancel', stop, options);
+  };
+  return { down, suppressClick };
+}
+
 export function CatalogPanel({
   onCustom,
   isMobile,
@@ -91,8 +154,9 @@ export function CatalogPanel({
   const [urlError, setUrlError] = useState('');
   const [focusedId, setFocusedId] = useState<string | null>(null);
   const touchSafe = isMobile || isTouchOnlyDevice();
-  const handlePlace = (id: string) => {
-    beginPlace(id);
+  const drag = useCatalogDrag(onPlaced);
+  const autoPlace = (id: string) => {
+    placeNow(id);
     onPlaced?.();
   };
   const all = useMemo(() => [...project.customProducts, ...PRODUCTS], [project.customProducts]);
@@ -282,14 +346,18 @@ export function CatalogPanel({
             <div
               key={p.id}
               className={'catalog-tile' + (isPlacing ? ' placing' : '') + (isFocused ? ' focused' : '')}
-              title={fullTitle}
-              onClick={() => {
+              data-tip={touchSafe ? fullTitle : `${fullTitle} · 클릭 자동 배치 · 드래그 직접 배치`}
+              onPointerDown={(e) => drag.down(e, p.id)}
+              onDragStart={(e) => e.preventDefault()}
+              onClick={(e) => {
+                if (drag.suppressClick.current && e.detail) return;
                 if (touchSafe) setFocusedId((cur) => (cur === p.id ? null : p.id));
-                else handlePlace(p.id);
+                else autoPlace(p.id);
               }}
             >
               <div className="catalog-tile-stage">
                 <Thumb p={p} />
+                {touchSafe && <span className="tile-grip" data-tip="끌어서 배치"><Grip size={16} /></span>}
                 <div className="tile-top-left">
                   <ProductTags p={p} />
                 </div>
@@ -310,11 +378,13 @@ export function CatalogPanel({
                     className="tile-place-btn"
                     onClick={(e) => {
                       e.stopPropagation();
-                      handlePlace(p.id);
+                      if (touchSafe) autoPlace(p.id);
+                      else beginPlace(p.id);
                     }}
-                    aria-label={isPlacing ? '배치 취소' : '배치하기 (클릭 후 원하는 위치에 놓기)'}
+                    data-tip={isPlacing ? '배치 취소 (Esc)' : touchSafe ? '자동 배치' : '위치를 골라 배치 (R 회전)'}
+                    aria-label={isPlacing ? '배치 취소' : touchSafe ? '자동 배치' : '위치를 골라 배치'}
                   >
-                    <Plus size={12} /> {isPlacing ? '배치 중' : '배치'}
+                    <Plus size={12} /> {isPlacing ? '취소' : touchSafe ? '배치' : '직접 배치'}
                   </button>
                   <div className="tile-mini-acts" onClick={(e) => e.stopPropagation()}>
                     <a className="tile-mini-btn" href={productSearchUrl(p)} target="_blank" rel="noreferrer" data-tip="판매처 보기" aria-label="판매처 보기">
@@ -341,7 +411,13 @@ export function CatalogPanel({
                   </div>
                 </div>
               </div>
-              <div className="catalog-tile-meta">
+              <div className="catalog-tile-meta" role="button" tabIndex={0} aria-label={`${p.name} 자동 배치`}
+                onKeyDown={(e) => {
+                  if (e.key !== 'Enter' && e.key !== ' ') return;
+                  e.preventDefault();
+                  e.stopPropagation();
+                  autoPlace(p.id);
+                }}>
                 <div className="tile-brand">{p.brand}</div>
                 <div className="tile-name">{p.name}</div>
                 <div className="tile-specs mono">
