@@ -1,37 +1,19 @@
 import { getProduct } from '../store/store';
 import type { FloorPlan, Opening, PersonProfile, PlacedItem, Product, Project, Version, Vec2, Wall } from '../types';
 import { anthro, fitsThrough, ideals, tiltUpHeight, tvDiagFromWidth, tvDistance, type Level } from './ergonomics';
-import { add, bboxOf, clamp, closestOnSeg, itemAxes, localToWorld, mul, norm, pointInPoly, polyOverlap, raySeg, sub, wallPoly } from './geometry';
+import { bodyOf, type Body } from './stack';
+import { add, bboxOf, clamp, dot, intersectConvex, closestOnSeg, itemAxes, localToWorld, mul, norm, pointInPoly, polyOverlap, raySeg, sub, wallPoly } from './geometry';
 import { num as pnum } from '../models/parts';
 import { resolveParams } from '../models';
 
-export interface Resolved {
-  it: PlacedItem;
-  prod: Product;
-  w: number;
-  d: number;
-  h: number;
-  y0: number;
-  y1: number;
-  poly: Vec2[];
-}
+export type Resolved = Body;
 
 export function resolveItems(project: Project, v: Version): Resolved[] {
   const out: Resolved[] = [];
   for (const it of v.items) {
     if (it.hidden) continue;
     const prod = getProduct(it.productId, project);
-    if (!prod) continue;
-    const dims = it.dims ?? prod.dims;
-    let h = dims.h;
-    if (prod.model === 'table' && it.params?.base === 'standing') h = Number(it.params?.curH ?? h);
-    const corners = [
-      localToWorld(it.x, it.z, it.rot, -dims.w / 2, -dims.d / 2),
-      localToWorld(it.x, it.z, it.rot, dims.w / 2, -dims.d / 2),
-      localToWorld(it.x, it.z, it.rot, dims.w / 2, dims.d / 2),
-      localToWorld(it.x, it.z, it.rot, -dims.w / 2, dims.d / 2),
-    ];
-    out.push({ it, prod, w: dims.w, d: dims.d, h, y0: it.y, y1: it.y + h, poly: corners });
+    if (prod) out.push(bodyOf(it, prod));
   }
   return out;
 }
@@ -146,20 +128,38 @@ export function clearanceRects(r: Resolved): { side: 'front' | 'back' | 'left' |
   return out;
 }
 
+export interface Collision {
+  ids: [string, string];
+  poly: Vec2[];
+  y0: number;
+  y1: number;
+}
+
 export interface Issue {
+  other?: string;
   level: 'bad' | 'warn';
   msg: string;
 }
 
-/** Collisions & placement problems per item id. */
-export function computeIssues(project: Project, v: Version, onlyId?: string): Map<string, Issue[]> {
+export function layoutAnalysis(project: Project, v: Version, enabled = true) {
+  const collisions: Collision[] = [];
+  const issues = enabled ? analyze(project, v, undefined, collisions) : new Map<string, Issue[]>();
+  return { issues, collisions };
+}
+
+/** Skip clipping geometry for non-rendering callers such as quick placement. */
+export function computeIssues(project: Project, v: Version, onlyId?: string) {
+  return analyze(project, v, onlyId);
+}
+
+function analyze(project: Project, v: Version, onlyId?: string, collisions?: Collision[]): Map<string, Issue[]> {
   const plan = project.plan;
   const res = resolveItems(project, v);
   const map = new Map<string, Issue[]>();
   const push = (id: string, i: Issue) => {
     if (onlyId && id !== onlyId) return;
     const a = map.get(id) ?? [];
-    if (!a.some((x) => x.msg === i.msg)) a.push(i);
+    if (!a.some((x) => x.msg === i.msg && x.other === i.other)) a.push(i);
     map.set(id, a);
   };
   const walls = solidWallPolys(plan);
@@ -203,10 +203,16 @@ export function computeIssues(project: Project, v: Version, onlyId?: string): Ma
       if (A.prod.mount === 'surface' && A.y0 >= B.y1 - 1) continue;
       if (B.prod.mount === 'surface' && B.y0 >= A.y1 - 1) continue;
       if (polyOverlap(A.poly, B.poly) > 0.6) {
+        if (collisions) {
+          const poly = intersectConvex(A.poly, B.poly);
+          if (poly.length) collisions.push({
+            ids: [A.it.id, B.it.id], poly, y0: Math.max(A.y0, B.y0), y1: Math.min(A.y1, B.y1),
+          });
+        }
         const na = A.it.label || A.prod.name;
         const nb = B.it.label || B.prod.name;
-        push(A.it.id, { level: 'bad', msg: `겹침 · ${nb}` });
-        push(B.it.id, { level: 'bad', msg: `겹침 · ${na}` });
+        push(A.it.id, { level: 'bad', other: B.it.id, msg: `겹침 · ${nb}` });
+        push(B.it.id, { level: 'bad', other: A.it.id, msg: `겹침 · ${na}` });
       }
     }
     // clearance zones (use space)
@@ -234,41 +240,64 @@ export function computeIssues(project: Project, v: Version, onlyId?: string): Ma
 
 const sideKo = (s: string) => ({ front: '앞', back: '뒤', left: '왼쪽', right: '오른쪽' })[s] ?? s;
 
-/** Distances from the item's sides to the nearest obstacle (walls or other items at overlapping heights). */
-export function sideGaps(project: Project, v: Version, id: string): { side: string; from: Vec2; to: Vec2; dist: number }[] {
+export interface SideGap {
+  kind: 'wall' | 'item';
+  side: string;
+  from: Vec2;
+  to: Vec2;
+  dist: number;
+}
+
+/** Clip obstacle edges to the width of each side, including narrow and rotated neighbors. */
+export function sideGaps(project: Project, v: Version, id: string, ignore: string[] = [], separate = false): SideGap[] {
   const res = resolveItems(project, v);
   const A = res.find((r) => r.it.id === id);
   if (!A) return [];
-  const segs = wallSegments(project.plan);
+  const obstacles: { poly: Vec2[]; kind: SideGap['kind'] }[] = solidWallPolys(project.plan).map((poly) => ({ poly, kind: 'wall' }));
   for (const B of res) {
-    if (B === A || PASS_THROUGH_MODELS.has(B.prod.model)) continue;
+    if (B === A || ignore.includes(B.it.id) || PASS_THROUGH_MODELS.has(B.prod.model)) continue;
     if (A.y1 <= B.y0 + 0.5 || B.y1 <= A.y0 + 0.5) continue;
-    for (let k = 0; k < 4; k++) segs.push([B.poly[k], B.poly[(k + 1) % 4]]);
+    obstacles.push({ poly: B.poly, kind: 'item' });
   }
   const { ux, uz } = itemAxes(A.it.rot);
-  const sides: { side: string; dir: Vec2; along: Vec2; half: number; off: number }[] = [
+  const sides = [
     { side: 'front', dir: uz, along: ux, half: A.w / 2, off: A.d / 2 },
     { side: 'back', dir: mul(uz, -1), along: ux, half: A.w / 2, off: A.d / 2 },
     { side: 'right', dir: ux, along: uz, half: A.d / 2, off: A.w / 2 },
     { side: 'left', dir: mul(ux, -1), along: uz, half: A.d / 2, off: A.w / 2 },
   ];
-  const out: { side: string; from: Vec2; to: Vec2; dist: number }[] = [];
-  const c: Vec2 = [A.it.x, A.it.z];
+  const out: SideGap[] = [];
   for (const s of sides) {
-    let best = Infinity;
-    let bestFrom: Vec2 = c;
-    for (const f of [-0.42, 0, 0.42]) {
-      // start just inside the item so a wall touching the side reads as 0
-      const o = add(add(c, mul(s.dir, s.off - 0.5)), mul(s.along, s.half * f * 2));
-      for (const [a, b] of segs) {
-        const t = raySeg(o, s.dir, a, b) - 0.5;
-        if (t < best) {
-          best = Math.max(0, t);
-          bestFrom = add(o, mul(s.dir, 0.5));
+    const origin = add([A.it.x, A.it.z], mul(s.dir, s.off));
+    const nearest = new Map<SideGap['kind'], SideGap>();
+    for (const { poly, kind } of obstacles) {
+      for (let i = 0; i < poly.length; i++) {
+        const a = sub(poly[i], origin), b = sub(poly[(i + 1) % poly.length], origin);
+        const u = dot(a, s.along), du = dot(b, s.along) - u;
+        const v0 = dot(a, s.dir), dv = dot(b, s.dir) - v0;
+        let lo = 0, hi = 1;
+        if (Math.abs(du) < 1e-7) {
+          if (Math.abs(u) >= s.half) continue;
+        } else {
+          const t0 = (-s.half - u) / du, t1 = (s.half - u) / du;
+          lo = Math.max(0, Math.min(t0, t1));
+          hi = Math.min(1, Math.max(t0, t1));
+          if (hi - lo < 1e-7) continue;
         }
+        const d0 = v0 + dv * lo, d1 = v0 + dv * hi;
+        if (Math.max(d0, d1) < -.01) continue;
+        const dist = Math.max(0, Math.min(d0, d1));
+        const t = Math.abs(dv) < 1e-7 ? (lo + hi) / 2 : clamp((dist - v0) / dv, lo, hi);
+        const offset = u + t * du;
+        const previous = nearest.get(kind);
+        if (previous && (dist > previous.dist + .01 || (Math.abs(dist - previous.dist) < .01 &&
+          Math.abs(offset) >= Math.abs(dot(sub(previous.from, origin), s.along))))) continue;
+        const from = add(origin, mul(s.along, offset));
+        nearest.set(kind, { kind, side: s.side, from, to: add(from, mul(s.dir, dist)), dist });
       }
     }
-    if (best < 1000) out.push({ side: s.side, from: bestFrom, to: add(bestFrom, mul(s.dir, best)), dist: best });
+    const hits = [...nearest.values()].sort((a, b) => a.dist - b.dist);
+    if (hits.length) out.push(...(separate ? hits : hits.slice(0, 1)));
   }
   return out;
 }

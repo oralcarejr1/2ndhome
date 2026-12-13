@@ -1,3 +1,4 @@
+import { alignPieces, distributePieces, footprint, type Alignment, type Arrangement } from '../lib/arrange';
 import { EditRange } from './Numeric';
 import {
   AlignCenterHorizontal,
@@ -771,50 +772,20 @@ function MultiInspector({ ids }: { ids: string[] }) {
   const duplicateSelected = useStore((s) => s.duplicateSelected);
   const res = resolveItems(project, v).filter((r) => ids.includes(r.it.id));
   const total = res.reduce((a, r) => a + (r.prod.price ?? 0), 0);
-  const ext = (r: (typeof res)[number]) => {
-    const xs = r.poly.map((p) => p[0]);
-    const zs = r.poly.map((p) => p[1]);
-    return { minX: Math.min(...xs), maxX: Math.max(...xs), minZ: Math.min(...zs), maxZ: Math.max(...zs) };
-  };
-  const align = (mode: 'left' | 'right' | 'top' | 'bottom' | 'cx' | 'cz') => {
-    const e = res.map((r) => ({ r, e: ext(r) }));
-    const target =
-      mode === 'left'
-        ? Math.min(...e.map((x) => x.e.minX))
-        : mode === 'right'
-          ? Math.max(...e.map((x) => x.e.maxX))
-          : mode === 'top'
-            ? Math.min(...e.map((x) => x.e.minZ))
-            : mode === 'bottom'
-              ? Math.max(...e.map((x) => x.e.maxZ))
-              : mode === 'cx'
-                ? e.reduce((a, x) => a + x.r.it.x, 0) / e.length
-                : e.reduce((a, x) => a + x.r.it.z, 0) / e.length;
-    const map = new Map(e.map((x) => [x.r.it.id, x.e]));
-    updateItems(ids, (it) => {
-      const ee = map.get(it.id);
-      if (!ee || it.locked) return;
-      if (mode === 'left') it.x += target - ee.minX;
-      if (mode === 'right') it.x += target - ee.maxX;
-      if (mode === 'top') it.z += target - ee.minZ;
-      if (mode === 'bottom') it.z += target - ee.maxZ;
-      if (mode === 'cx') it.x = target;
-      if (mode === 'cz') it.z = target;
+  const pieces = res.map(({ it, w, d }) => ({
+    ...footprint(it.x, it.z, it.rot, { w, d }), id: it.id, locked: it.locked,
+  }));
+  const apply = (layout: Arrangement) => {
+    if (layout.reason) return;
+    updateItems([...layout.positions.keys()], (it) => {
+      if (!it.locked) it[layout.axis] = layout.positions.get(it.id)!;
     });
   };
-  const distribute = (axis: 'x' | 'z') => {
-    const sorted = [...res].sort((a, b) => (axis === 'x' ? a.it.x - b.it.x : a.it.z - b.it.z));
-    if (sorted.length < 3) return;
-    const a = axis === 'x' ? sorted[0].it.x : sorted[0].it.z;
-    const b = axis === 'x' ? sorted[sorted.length - 1].it.x : sorted[sorted.length - 1].it.z;
-    const pos = new Map(sorted.map((r, i) => [r.it.id, a + ((b - a) * i) / (sorted.length - 1)]));
-    updateItems(ids, (it) => {
-      const p = pos.get(it.id);
-      if (p == null || it.locked) return;
-      if (axis === 'x') it.x = p;
-      else it.z = p;
-    });
-  };
+  const action = (label: ReactNode, layout: Arrangement, title: string) => (
+    <button key={title} className="seg-btn" aria-label={title} data-tip={title} disabled={!!layout.reason}
+      data-reason={layout.reason} onClick={() => apply(layout)}>{label}</button>
+  );
+  const align = (mode: Alignment, label: ReactNode, title: string) => action(label, alignPieces(pieces, mode), title);
   const grouped = res.length > 0 && res.every((r) => r.it.groupId && r.it.groupId === res[0].it.groupId);
   return (
     <div className="insp-stack">
@@ -827,20 +798,16 @@ function MultiInspector({ ids }: { ids: string[] }) {
       <div className="insp-section">
         <div className="insp-label">정렬 · 분배</div>
         <div className="seg-grid-3">
-          <button className="seg-btn" onClick={() => align('left')}>왼쪽</button>
-          <button className="seg-btn" onClick={() => align('right')}>오른쪽</button>
-          <button className="seg-btn" onClick={() => align('top')}>위</button>
-          <button className="seg-btn" onClick={() => align('bottom')}>아래</button>
-          <button className="seg-btn" onClick={() => align('cx')}>
-            <AlignCenterVertical size={11} /> 가로
-          </button>
-          <button className="seg-btn" onClick={() => align('cz')}>
-            <AlignCenterHorizontal size={11} /> 세로
-          </button>
+          {align('left', '왼쪽', '왼쪽 정렬')}
+          {align('right', '오른쪽', '오른쪽 정렬')}
+          {align('cx', <><AlignCenterVertical />중앙</>, '가로 중앙 정렬')}
+          {align('top', '위', '위쪽 정렬')}
+          {align('bottom', '아래', '아래쪽 정렬')}
+          {align('cz', <><AlignCenterHorizontal />중앙</>, '세로 중앙 정렬')}
         </div>
         <div className="seg-grid-2" style={{ marginTop: 6 }}>
-          <button className="seg-btn" onClick={() => distribute('x')}>가로 균등</button>
-          <button className="seg-btn" onClick={() => distribute('z')}>세로 균등</button>
+          {action('가로 균등', distributePieces(pieces, 'x'), '가로 간격 균등 분배')}
+          {action('세로 균등', distributePieces(pieces, 'z'), '세로 간격 균등 분배')}
         </div>
       </div>
       <div className="insp-footer-actions">

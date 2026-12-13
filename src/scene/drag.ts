@@ -77,7 +77,12 @@ export function translate(move: Translation, at: (y: number) => Vec2 | null, shi
     const sn = snapFloorItem(project, dims, x, z, origin.rot, others, s.snap, { autoOrient: shift ? 'none' : 'nearest90' });
     [x, z] = constrain(move, sn.x, sn.z, shift);
     rot = sn.rot;
-    guides = sn.guides.filter((g) => move.axis === 'x' ? g.a[0] === g.b[0] : move.axis === 'z' ? g.a[1] === g.b[1] : true);
+    guides = sn.guides.filter((g) => {
+      if (!move.axis) return true;
+      const alongX = g.a[1] === g.b[1];
+      const snapAxis = (g.kind === 'gap' ? alongX : !alongX) ? 'x' : 'z';
+      return snapAxis === move.axis;
+    });
   } else if (!held.free && s.snap.grid) {
     [x, z] = constrain(move, snap(x, s.snap.grid), snap(z, s.snap.grid), shift);
   }

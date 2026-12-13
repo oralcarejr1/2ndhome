@@ -1,3 +1,4 @@
+import { SpatialGuides } from './SpatialGuides';
 import { held, startTranslation, translate, type Translation } from '../scene/drag';
 import { linkedIds, updateAnchor, useCanvasSelection, type Projected } from '../scene/selection';
 import { EditRange } from './Numeric';
@@ -18,7 +19,7 @@ import {
 import { useEffect, useLayoutEffect, useMemo, useRef, useState } from 'react';
 import { createPortal } from 'react-dom';
 import { clearPreview, commitPlacement, previewPlacement, usePlacementSurface } from '../scene/placement';
-import { computeIssues, doorSwingPoly, resolveItems, type Issue } from '../lib/analysis';
+import { layoutAnalysis, doorSwingPoly, resolveItems } from '../lib/analysis';
 import { add, bboxOf, closestOnSeg, dist, localToWorld, mul, norm, normDeg, pointInPoly, polyArea, polyCentroid, pyeong, rad2deg, snap, sub, uid, wallPoly } from '../lib/geometry';
 import { mirrorProject, type MirrorAxis } from '../lib/mirror';
 import { computePinchViewBox, dragThreshold, tapThreshold } from '../lib/touch';
@@ -146,7 +147,7 @@ export function PlanEditor({
   const [calib, setCalib] = useState<Vec2[]>([]);
   const [calibLen, setCalibLen] = useState(300);
   const [roomWalls, setRoomWalls] = useState(plan.walls.length === 0);
-  const guides2d = useScene((s) => s.guides);
+  const moving = useScene((s) => !!s.moveOrigin);
   const [rotReadout, setRotReadout] = useState<{ x: number; z: number; rot: number } | null>(null);
   const underUrl = useImageUrl(plan.underlay ? { id: 'u', kind: 'image', blobId: plan.underlay.blobId, title: '', note: '', tags: [], createdAt: 0 } : undefined);
   const [underSize, setUnderSize] = useState<{ w: number; h: number } | null>(null);
@@ -635,7 +636,8 @@ export function PlanEditor({
   useLayoutEffect(() => {
     if (!editing && selection.length) updateAnchor(boundsOnScreen());
   }, [editing, selection, furniture, size, vb]);
-  const issues = useMemo(() => (showCollisions ? computeIssues(project, v) : new Map<string, Issue[]>()), [showCollisions, project.plan, v, project.customProducts]);
+  const { issues, collisions } = useMemo(() => layoutAnalysis(project, v, showFurn && (moving || showCollisions)),
+    [showCollisions, showFurn, moving, project.plan, v, project.customProducts]);
   const selWall = sel?.kind === 'wall' ? plan.walls.find((w) => w.id === sel.id) : null;
   const selOpen = sel?.kind === 'opening' ? plan.openings.find((o) => o.id === sel.id) : null;
   const selRoom = sel?.kind === 'room' ? plan.rooms.find((r) => r.id === sel.id) : null;
@@ -1057,8 +1059,8 @@ export function PlanEditor({
             .map((r) => {
               const on = selection.includes(r.it.id);
               const iss = issues.get(r.it.id);
-              const bad = !!iss?.some((x) => x.level === 'bad');
-              const warn = !bad && !!iss?.length;
+              const bad = showCollisions && !!iss?.some((x) => x.level === 'bad' && !x.other);
+              const warn = showCollisions && !bad && !!iss?.some((x) => x.level === 'warn');
               const c = polyCentroid(r.poly);
               const big = r.w * r.d > 2200 && r.prod.mount !== 'ceiling';
               const fill = r.prod.model === 'rug' ? P.furnRug : r.it.locked ? P.furnLocked : P.furnFill;
@@ -1078,7 +1080,7 @@ export function PlanEditor({
                   {r.it.locked && (
                     <Lock x={c[0] - px * 6} y={c[1] - px * 24} width={12 * px} height={12 * px} color={P.furnText} pointerEvents="none" />
                   )}
-                  {(big || on) && (
+                  {!moving && (big || on) && (
                     <text
                       x={c[0]}
                       y={c[1]}
@@ -1102,8 +1104,13 @@ export function PlanEditor({
               );
             })}
 
+          {showCollisions && collisions.map((c) => (
+            <polygon key={c.ids.join(':')} className="collision-area" pointerEvents="none"
+              points={c.poly.map((q) => q.join(',')).join(' ')} fill="#ee384d" fillOpacity={.42} />
+          ))}
+
           {/* 2D Rotation handle for single selected unlocked item */}
-          {singleSelFurn &&
+          {!moving && singleSelFurn &&
             (() => {
               const it = singleSelFurn.it;
               const stemBase = localToWorld(it.x, it.z, it.rot, 0, singleSelFurn.d / 2);
@@ -1159,21 +1166,6 @@ export function PlanEditor({
               </text>
             </g>
           )}
-
-          {/* 2D Wall-flush & alignment snap guides */}
-          {guides2d.map((g, i) => (
-            <line
-              key={'sg' + i}
-              x1={g.a[0]}
-              y1={g.a[1]}
-              x2={g.b[0]}
-              y2={g.b[1]}
-              stroke={g.kind === 'wall' ? P.accent : P.bad}
-              strokeWidth={(g.kind === 'wall' ? 2.2 : 1.4) * px}
-              strokeDasharray={g.kind === 'wall' ? undefined : `${5 * px} ${3 * px}`}
-              style={{ pointerEvents: 'none' }}
-            />
-          ))}
 
           {showFurn &&
             v.people.map((h) => (
@@ -1277,7 +1269,8 @@ export function PlanEditor({
           ))}
           {(tool === 'wall' || tool === 'room') && hover && <circle cx={hover[0]} cy={hover[1]} r={4 * px} fill={P.accent} style={{ pointerEvents: 'none' }} />}
         </svg>
-
+        <SpatialGuides project={project} version={v} issues={issues}
+          projectPoint={([x, z]) => [(x - vb.x) / px, (z - vby) / px]} />
       </div>
 
       {editing && panelEl && createPortal(planInspectorContent, panelEl)}

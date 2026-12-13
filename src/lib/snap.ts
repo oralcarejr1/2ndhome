@@ -1,5 +1,6 @@
 import { computeIssues } from './analysis';
-import { deg2rad, itemAxes, normDeg, pointInPoly, rad2deg, snap as snapTo } from './geometry';
+import { footprint, half, type Axis, type Footprint } from './arrange';
+import { itemAxes, normDeg, pointInPoly, rad2deg, snap as snapTo } from './geometry';
 import { getProduct } from '../store/store';
 import { effectiveItemDims } from './stack';
 import type { FloorPlan, PlacedItem, Product, Project, Vec2, Version } from '../types';
@@ -7,7 +8,8 @@ import type { FloorPlan, PlacedItem, Product, Project, Vec2, Version } from '../
 export interface SnapGuide {
   a: Vec2;
   b: Vec2;
-  kind?: 'align' | 'wall';
+  kind?: 'align' | 'wall' | 'gap';
+  distance?: number;
 }
 
 export interface SnapConfig {
@@ -200,67 +202,77 @@ export function snapFloorItem(
     }
   }
 
-  // 3. Object edge / center alignment snap (never overrides a wall-snapped axis)
-  if (st.objects && Math.abs(Math.sin(deg2rad(rot) * 2)) < 0.01) {
-    const hw = Math.abs(Math.cos(deg2rad(rot))) > 0.5 ? dims.w / 2 : dims.d / 2;
-    const hd = Math.abs(Math.cos(deg2rad(rot))) > 0.5 ? dims.d / 2 : dims.w / 2;
-    const myX = [x - hw, x, x + hw];
-    const myZ = [z - hd, z, z + hd];
-    let bestX = { d: 5, v: 0, line: null as SnapGuide | null };
-    let bestZ = { d: 5, v: 0, line: null as SnapGuide | null };
-
-    for (const o of others) {
-      const op = getProduct(o.productId, project);
-      if (!op || Math.abs(Math.sin(deg2rad(o.rot) * 2)) > 0.01) continue;
-      const od = effectiveItemDims(o, op);
-      const ohw = Math.abs(Math.cos(deg2rad(o.rot))) > 0.5 ? od.w / 2 : od.d / 2;
-      const ohd = Math.abs(Math.cos(deg2rad(o.rot))) > 0.5 ? od.d / 2 : od.w / 2;
-      const near = Math.abs(o.z - z) < hd + ohd + 160 && Math.abs(o.x - x) < hw + ohw + 160;
-      if (!near) continue;
-
-      if (!snappedX) {
-        const ox = [o.x - ohw, o.x, o.x + ohw];
-        for (const a of myX) {
-          for (const b of ox) {
-            const d = Math.abs(a - b);
-            if (d < bestX.d) {
-              bestX = {
-                d,
-                v: b - a,
-                line: { a: [b, Math.min(z - hd, o.z - ohd) - 10], b: [b, Math.max(z + hd, o.z + ohd) + 10], kind: 'align' },
-              };
-            }
-          }
-        }
-      }
-      if (!snappedZ) {
-        const oz = [o.z - ohd, o.z, o.z + ohd];
-        for (const a of myZ) {
-          for (const b of oz) {
-            const d = Math.abs(a - b);
-            if (d < bestZ.d) {
-              bestZ = {
-                d,
-                v: b - a,
-                line: { a: [Math.min(x - hw, o.x - ohw) - 10, b], b: [Math.max(x + hw, o.x + ohw) + 10, b], kind: 'align' },
-              };
-            }
-          }
-        }
-      }
+  // Edge, center and equal-spacing snaps can share an axis, but never override a wall snap.
+  if (st.objects) {
+    const moving = footprint(x, z, rot, dims);
+    const peers: Footprint[] = [];
+    for (const it of others) {
+      if (it.hidden) continue;
+      const p = getProduct(it.productId, project);
+      if (!p) continue;
+      const f = footprint(it.x, it.z, it.rot, effectiveItemDims(it, p));
+      if (Math.abs(f.z - z) < moving.halfZ + f.halfZ + 360 && Math.abs(f.x - x) < moving.halfX + f.halfX + 360)
+        peers.push(f);
     }
-
-    if (bestX.line) {
-      x += bestX.v;
-      guides.push(bestX.line);
+    for (const axis of ['x', 'z'] as const) {
+      if (axis === 'x' ? snappedX : snappedZ) continue;
+      const result = snapAxis(moving, peers, axis);
+      moving[axis] += result.delta;
+      guides.push(...result.guides);
     }
-    if (bestZ.line) {
-      z += bestZ.v;
-      guides.push(bestZ.line);
-    }
+    x = moving.x;
+    z = moving.z;
   }
 
   return { x, z, rot, guides };
+}
+
+/** Match projected edges, centers, or either of the two adjacent gaps in a row. */
+export function snapAxis(moving: Footprint, peers: Footprint[], axis: Axis) {
+  const across = axis === 'x' ? 'z' : 'x';
+  const point = (along: number, lane: number): Vec2 => axis === 'x' ? [along, lane] : [lane, along];
+  const lo = (f: Footprint) => f[axis] - half(f, axis);
+  const hi = (f: Footprint) => f[axis] + half(f, axis);
+  const low = (f: Footprint) => f[across] - half(f, across);
+  const high = (f: Footprint) => f[across] + half(f, across);
+  let best = 5, delta = 0;
+  let guides: SnapGuide[] = [];
+  for (const other of peers) {
+    if (Math.max(low(moving) - high(other), low(other) - high(moving), lo(moving) - hi(other), lo(other) - hi(moving)) > 160) continue;
+    for (const a of [moving[axis], lo(moving), hi(moving)]) for (const b of [other[axis], lo(other), hi(other)]) {
+      if (Math.abs(b - a) >= best) continue;
+      best = Math.abs(b - a);
+      delta = b - a;
+      guides = [{
+        kind: 'align',
+        a: point(b, Math.min(low(moving), low(other)) - 10),
+        b: point(b, Math.max(high(moving), high(other)) + 10),
+      }];
+    }
+  }
+  const row = peers.filter((f) => Math.min(high(f), high(moving)) - Math.max(low(f), low(moving)) > 0);
+  const before = row.filter((f) => hi(f) <= lo(moving) + 4).sort((a, b) => hi(b) - hi(a));
+  const after = row.filter((f) => lo(f) >= hi(moving) - 4).sort((a, b) => lo(a) - lo(b));
+  const match = (a: Footprint, b: Footprint, c: Footprint) => {
+    const minLane = Math.max(low(a), low(b), low(c));
+    const maxLane = Math.min(high(a), high(b), high(c));
+    if (maxLane - minLane < 1) return;
+    const left = lo(b) - hi(a), right = lo(c) - hi(b);
+    const gap = b === moving ? (left + right) / 2 : a === moving ? right : left;
+    const diff = b === moving ? (right - left) / 2 : left - right;
+    if (gap < 1 || gap > 160 || Math.abs(diff) > Math.min(4, best)) return;
+    best = Math.abs(diff);
+    delta = diff;
+    const lane = (minLane + maxLane) / 2;
+    guides = [a, b].map((p) => {
+      const start = hi(p) + (p === moving ? diff : 0);
+      return { kind: 'gap', a: point(start, lane), b: point(start + gap, lane), distance: gap };
+    });
+  };
+  if (before.length > 1) match(before[1], before[0], moving);
+  if (after.length > 1) match(moving, after[0], after[1]);
+  if (before.length && after.length) match(before[0], moving, after[0]);
+  return { delta, guides };
 }
 
 /**

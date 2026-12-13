@@ -1,3 +1,4 @@
+import { SpatialGuides, type ProjectPoint } from '../ui/SpatialGuides';
 import { held, startTranslation, translate, type Translation } from './drag';
 import { Lock } from 'lucide-react';
 import { linkedIds, screenBounds, updateAnchor, useCanvasSelection, type Projected } from './selection';
@@ -8,7 +9,7 @@ import { memo, Suspense, useEffect, useMemo, useRef, useState } from 'react';
 import * as THREE from 'three';
 import { RoomEnvironment } from 'three/examples/jsm/environments/RoomEnvironment.js';
 import { clearPreview, commitPlacement, previewPlacement, usePlacementSurface } from './placement';
-import { clearanceRects, computeHeatmap, computeIssues, nearestWall, resolveItems, sideGaps } from '../lib/analysis';
+import { clearanceRects, computeHeatmap, computeIssues, layoutAnalysis, nearestWall, resolveItems, sideGaps, type Collision, type Issue } from '../lib/analysis';
 import { anthro } from '../lib/ergonomics';
 import { bboxOf, deg2rad, localToWorld, normDeg, pointInPoly, rad2deg, snap as snapTo } from '../lib/geometry';
 import { setLampGlow } from '../lib/materials';
@@ -540,12 +541,19 @@ function findItemId(o: THREE.Object3D | null): string | null {
   return null;
 }
 
-function SelectionProjection({ project, version }: { project: Project; version: Version }) {
+function SelectionProjection({ project, version, projection }: { project: Project; version: Version; projection: { current: ProjectPoint } }) {
   const { gl, scene } = useThree();
   const get = useThree((s) => s.get);
   const { setRay, ray } = useRaycastHelpers();
   const view = useStore((s) => s.view);
   const visible = view === '3d' || view === 'top';
+  useEffect(() => {
+    projection.current = ([x, z], y) => {
+      const { camera, size } = get();
+      const p = new THREE.Vector3(x * S, y * S, z * S).project(camera);
+      return [(p.x + 1) * size.width / 2, (1 - p.y) * size.height / 2];
+    };
+  }, [get, projection]);
   const bounds = (ids?: string[]) => {
     const rect = gl.domElement.getBoundingClientRect();
     const result: Projected = new Map();
@@ -1049,12 +1057,11 @@ const ItemNode = memo(function ItemNode({
         color={sel ? (it.locked ? '#8a847c' : '#2f6fed') : hover ? '#7099d1' : bad ? '#e5484d' : '#f08c00'}
         opacity={walk ? 0 : sel ? 1 : hover ? 0.7 : bad || warn ? 0.9 : 0} />
       {sel && !walk && <Footprint w={dims.w} d={dims.d} color="#2f6fed" y={-it.y + 0.8} />}
-      {bad ? <Footprint w={dims.w} d={dims.d} color="#e5484d" opacity={0.28} y={-it.y + 0.9} /> : null}
     </group>
   );
 });
 
-function Items({ project, version, issues }: { project: Project; version: Version; issues: Map<string, { level: string; msg: string }[]> }) {
+function Items({ project, version, issues }: { project: Project; version: Version; issues: Map<string, Issue[]> }) {
   const selection = useStore((s) => s.selection);
   const showCollisions = useStore((s) => s.show.collisions);
   const busy = useStore((s) => !!(s.placing || s.placingPerson || s.measure));
@@ -1068,8 +1075,8 @@ function Items({ project, version, issues }: { project: Project; version: Versio
         if (!prod) return null;
         const sel = selection.includes(it.id);
         const iss = issues.get(it.id);
-        const bad = !!(showCollisions && !walk && iss?.some((x) => x.level === 'bad'));
-        const warn = !!(showCollisions && !walk && !bad && iss?.length);
+        const bad = !!(showCollisions && !walk && iss?.some((x) => x.level === 'bad' && !x.other));
+        const warn = !!(showCollisions && !walk && !bad && iss?.some((x) => x.level === 'warn'));
         return (
           <ItemNode
             key={it.id}
@@ -1140,10 +1147,11 @@ function SelectionOverlay({ project, version }: { project: Project; version: Ver
   const view = useStore((s) => s.view);
   const theme = useStore((s) => s.theme);
   const rotating = useScene((s) => s.rotating);
+  const moving = useScene((s) => !!s.moveOrigin);
   const id = selection.length === 1 && view !== 'walk' ? selection[0] : null;
   const it = id ? version.items.find((i) => i.id === id) : null;
   const prod = it ? getProduct(it.productId, project) : null;
-  const gaps = useMemo(() => (it && show.dims ? sideGaps(project, version, it.id) : []), [it, project, version, show.dims]);
+  const gaps = useMemo(() => (it && show.dims && !moving ? sideGaps(project, version, it.id) : []), [it, project, version, show.dims, moving]);
   if (!it || !prod) return null;
   const accent = theme === 'dark' ? '#4d8dff' : '#1d57c4';
   const warnColor = theme === 'dark' ? '#e8a838' : '#b45309';
@@ -1162,7 +1170,7 @@ function SelectionOverlay({ project, version }: { project: Project; version: Ver
   return (
     <group>
       {/* rotation handle */}
-      {!it.locked && view !== 'walk' && (
+      {!it.locked && !moving && view !== 'walk' && (
         <group position={[it.x, y, it.z]}>
           <mesh
             rotation={[-Math.PI / 2, 0, 0]}
@@ -1217,7 +1225,7 @@ function SelectionOverlay({ project, version }: { project: Project; version: Ver
           )}
         </group>
       )}
-      {show.dims && !rotating && (
+      {show.dims && !moving && !rotating && (
         <>
           <Html position={[fw[0], dimLabelY - dims.h + 2, fw[1]]} center style={{ pointerEvents: 'none' }} zIndexRange={[20, 0]}>
             <div className="tag3d dim">W {Math.round(dims.w)}</div>
@@ -1313,28 +1321,14 @@ function flipped(t: THREE.DataTexture) {
   return t;
 }
 
-function Guides() {
-  const guides = useScene((s) => s.guides);
-  const theme = useStore((s) => s.theme);
-  const wallColor = theme === 'dark' ? '#4d8dff' : '#1d57c4';
+function Intersection({ collision }: { collision: Collision }) {
+  const { poly, y0, y1 } = collision;
+  const shape = useMemo(() => new THREE.Shape(poly.map(([x, z]) => new THREE.Vector2(x, -z))), [poly]);
   return (
-    <>
-      {guides.map((g, i) => (
-        <Line
-          key={i}
-          points={[
-            [g.a[0], 2, g.a[1]],
-            [g.b[0], 2, g.b[1]],
-          ]}
-          color={g.kind === 'wall' ? wallColor : '#e5484d'}
-          lineWidth={g.kind === 'wall' ? 2 : 1}
-          dashed={g.kind !== 'wall'}
-          dashSize={5}
-          gapSize={3}
-          depthTest={false}
-        />
-      ))}
-    </>
+    <mesh position={[0, y0, 0]} rotation={[-Math.PI / 2, 0, 0]} renderOrder={20} raycast={() => null} userData={{ ui: true }}>
+      <extrudeGeometry args={[shape, { bevelEnabled: false, depth: y1 - y0 }]} />
+      <meshBasicMaterial color="#ee384d" transparent opacity={.42} depthTest={false} depthWrite={false} toneMapped={false} />
+    </mesh>
   );
 }
 
@@ -1518,8 +1512,13 @@ export function Viewport() {
   const view = useStore((s) => s.view);
   const show = useStore((s) => s.show);
   const theme = useStore((s) => s.theme);
+  const moving = useScene((s) => !!s.moveOrigin);
   const version = activeVersion(project);
-  const issues = useMemo(() => (project && version ? computeIssues(project, version) : new Map()), [project?.plan, version, project?.customProducts]);
+  const projection = useRef<ProjectPoint>(() => [0, 0]);
+  const editing = view === '3d' || view === 'top';
+  const { issues, collisions } = useMemo(() => project && version
+    ? layoutAnalysis(project, version, editing)
+    : { issues: new Map<string, Issue[]>(), collisions: [] }, [project?.plan, project?.customProducts, version, editing]);
   const downRef = useRef({ x: 0, y: 0, pointerType: 'mouse', pointers: new Set<number>(), hadMulti: false });
   if (!project || !version) return null;
   const { bg } = stagePalette(theme, version.finishes.hour);
@@ -1566,17 +1565,17 @@ export function Viewport() {
           <group scale={S}>
             <Room3D plan={project.plan} finishes={version.finishes} wallMode={show.walls} view={view} showCeiling={show.ceiling} />
             <Interaction project={project} version={version} />
-            <SelectionProjection project={project} version={version} />
+            <SelectionProjection project={project} version={version} projection={projection} />
             <Items project={project} version={version} issues={issues} />
             {show.people && view !== 'walk' && <People project={project} version={version} />}
             <SelectionOverlay project={project} version={version} />
             <ClearanceZones project={project} version={version} />
             <HeatmapLayer project={project} version={version} />
-            <Guides />
+            {show.collisions && collisions.map((c) => <Intersection key={c.ids.join(':')} collision={c} />)}
             <GhostLayer project={project} />
             <Measures />
             <WalkTargetMarker />
-            <Labels project={project} version={version} />
+            {!moving && <Labels project={project} version={version} />}
             <PlaneCatcher />
             <FloorGrid project={project} />
           </group>
@@ -1584,6 +1583,7 @@ export function Viewport() {
           <ThumbRegistrar version={version} />
         </Suspense>
       </Canvas>
+      {editing && <SpatialGuides project={project} version={version} issues={issues} projectPoint={(p, y) => projection.current(p, y)} />}
     </div>
   );
 }
