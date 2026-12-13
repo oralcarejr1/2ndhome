@@ -1,11 +1,13 @@
 import { useFrame, useThree } from '@react-three/fiber';
 import { useMemo, useRef } from 'react';
 import * as THREE from 'three';
+import { wallOccludes } from '../lib/camera';
+import { prefersReducedMotion } from '../lib/preferences';
 import { doorSwingPoly } from '../lib/analysis';
 import { bboxOf, dist, norm, sub } from '../lib/geometry';
 import { floorTexture } from '../lib/textures';
 import { stagePalette } from '../lib/theme';
-import { useStore } from '../store/store';
+import { activeVersion, getProduct, useStore } from '../store/store';
 import type { Finishes, FloorPlan, Opening, Wall } from '../types';
 
 interface Props {
@@ -78,6 +80,7 @@ function WallMesh({
   mode,
   center,
   extent,
+  targets,
 }: {
   w: Wall;
   plan: FloorPlan;
@@ -87,6 +90,7 @@ function WallMesh({
   mode: Props['wallMode'] | 'walk';
   center: THREE.Vector2;
   extent: number;
+  targets: { x: number; y: number; z: number }[];
 }) {
   const ref = useRef<THREE.Group>(null);
   const openGroupRef = useRef<THREE.Group>(null);
@@ -101,6 +105,7 @@ function WallMesh({
   const mat = useMemo(() => new THREE.MeshStandardMaterial({ color, roughness: 0.92 }), [color]);
   const capMat = useMemo(() => new THREE.MeshStandardMaterial({ color: '#3a3632', roughness: 0.9 }), []);
   const lowH = 18;
+  const reduce = prefersReducedMotion();
   const { camera, invalidate } = useThree();
   const mid = useMemo(() => new THREE.Vector2((w.a[0] + w.b[0]) / 2, (w.a[1] + w.b[1]) / 2), [w]);
 
@@ -136,10 +141,26 @@ function WallMesh({
       cutRef.current = false;
     }
 
+    // Keep the exterior cutaway, fading interior partitions when they interrupt the line of sight.
+    const eye = { x: camera.position.x * 100, y: camera.position.y * 100, z: camera.position.z * 100 };
+    const blocked = mode === 'auto' && !cutRef.current && targets.some((t) => wallOccludes(w, H, eye, t));
+    const alpha = blocked ? .14 : 1;
+    const opacity = reduce || Math.abs(alpha - mat.opacity) < .01
+      ? alpha : mat.opacity + (alpha - mat.opacity) * (1 - Math.exp(-25 * Math.min(dt, .05)));
+    if (opacity !== alpha) invalidate();
+    for (const m of [mat, capMat]) {
+      if (m.transparent !== (opacity < 1)) {
+        m.transparent = opacity < 1;
+        m.depthWrite = !m.transparent;
+        m.needsUpdate = true;
+      }
+      m.opacity = opacity;
+    }
+    if (blocked) hideOpenings = true;
     const cur = ref.current.scale.y;
     const diff = target - cur;
     let next = target;
-    if (Math.abs(diff) > 0.004) {
+    if (!reduce && Math.abs(diff) > 0.004) {
       next = cur + diff * Math.min(1, 1 - Math.exp(-18 * Math.min(dt, 0.05)));
       invalidate();
     }
@@ -315,6 +336,17 @@ const SLAB_H = 10;
 export function Room3D({ plan, finishes, wallMode, view, showCeiling }: Props) {
   const theme = useStore((s) => s.theme);
   const stage = stagePalette(theme, finishes.hour);
+  const project = useStore((s) => s.project);
+  const selection = useStore((s) => s.selection);
+  const targets = useMemo(() => {
+    const v = activeVersion(project);
+    if (!v || view !== '3d' || wallMode !== 'auto') return [];
+    const visible = v.items.filter((it) => !it.hidden);
+    const selected = visible.filter((it) => selection.includes(it.id));
+    return (selected.length ? selected : visible).map((it) => ({
+      x: it.x, z: it.z, y: it.y + (it.dims?.h ?? getProduct(it.productId, project)?.dims.h ?? 0) / 2,
+    }));
+  }, [project, selection, view, wallMode]);
   const all = plan.rooms.flatMap((r) => r.points).concat(plan.walls.flatMap((w) => [w.a, w.b]));
   const bb = all.length ? bboxOf(all) : { minX: 0, minY: 0, maxX: 400, maxY: 400 };
   const center = useMemo(() => new THREE.Vector2((bb.minX + bb.maxX) / 2, (bb.minY + bb.maxY) / 2), [bb.minX, bb.minY, bb.maxX, bb.maxY]);
@@ -427,6 +459,7 @@ export function Room3D({ plan, finishes, wallMode, view, showCeiling }: Props) {
           mode={effMode as Props['wallMode']}
           center={center}
           extent={extent}
+          targets={targets}
         />
       ))}
       <SwingArcs plan={plan} />

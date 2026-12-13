@@ -310,3 +310,13 @@ button svg.chevron, .icon-xs > svg, .tile-mini-btn > svg.lucide { width: 13px; h
 .catalog-drag.sheet-open :is(.left-panel,.sheet-backdrop,.mobile-tabs) { opacity:0; pointer-events:none; }
 .studio-root .place-hint { max-width:calc(100% - 24px); white-space:normal; font-variant-numeric:tabular-nums; }
 .place-hint[data-invalid=true] { background:#be3541; }
+
+.camera-bar .compass { width:19px; height:19px; flex:none; }
+.camera-bar .camera-menu { width:min(232px, calc(100vw - 32px)); max-height: min(420px, calc(100dvh - 208px)); overflow:auto; padding:6px; }
+.camera-menu .bookmark-form, .camera-menu .bookmark-row { display:flex; align-items:center; gap:4px; min-width:0; }
+.camera-menu .bookmark-form { padding:4px; }
+.camera-bar .bookmark-form input, .camera-bar .bookmark-row .popover-item { flex:1; min-width:0; }
+.camera-bar .bookmark-form button, .camera-bar .bookmark-row .icon-xs { width:auto; flex:none; }
+.camera-bar .bookmark-row b { text-overflow:ellipsis; white-space:nowrap; overflow:hidden; font-weight:500; }
+.camera-bar .bookmark-row span { color:var(--ink-muted); font-size:11px; }
+.camera-bar .bookmark-form input { background:var(--surface-soft); color:var(--ink); border:1px solid var(--border); padding:5px 7px; border-radius:var(--radius); }

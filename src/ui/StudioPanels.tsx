@@ -253,7 +253,7 @@ export function HumanPanel({ onFocusDone }: { onFocusDone?: () => void } = {}) {
       </div>
 
       {view === 'walk' ? (
-        <button className="btn-primary full-width pov-active-btn" onClick={() => setView('3d')}>
+        <button className="btn-primary full-width pov-active-btn" onClick={() => setView(useStore.getState().walkReturn)}>
           <Eye size={14} /> 1인칭 종료 → 3D 전체
         </button>
       ) : (

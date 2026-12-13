@@ -2,7 +2,7 @@ import { held } from './scene/drag';
 import { refreshPlacement } from './scene/placement';
 import { EditRange } from './ui/Numeric';
 import { Presence, Tooltips, useDismiss as useOutsideClose, usePanelLayout } from './ui/Chrome';
-import { Ellipsis, Focus, Maximize, MousePointer2, Wallet, RotateCcw, Navigation } from 'lucide-react';
+import { Ellipsis, Focus, Maximize, MousePointer2, Wallet, RotateCcw, Bookmark, Trash2 } from 'lucide-react';
 import {
   Box,
   BrickWall,
@@ -37,7 +37,7 @@ import { useEffect, useMemo, useRef, useState } from 'react';
 import { SelectionTools } from './ui/SelectionTools';
 import { focusSelection } from './scene/selection';
 import { anthro, ideals } from './lib/ergonomics';
-import { fmtWon } from './lib/geometry';
+import { fmtWon, uid } from './lib/geometry';
 import { isTouchOnlyDevice, type SheetDetent } from './lib/touch';
 import { requestCamera, useScene } from './scene/sceneState';
 import { Viewport } from './scene/Viewport';
@@ -333,7 +333,7 @@ function Studio() {
             onToggleNudge={() => setNudgeOpen((x) => !x)}
         />
         {showSelectionBar && nudgeOpen && <NudgePad onClose={() => setNudgeOpen(false)} />}
-        {(view === '3d' || view === 'top') && <CameraBar isMobile={isMobile} />}
+        {(view === '3d' || view === 'top' || view === '2d') && <CameraBar isMobile={isMobile} />}
         {view === 'walk' && (isMobile || touchOnly) && <WalkJoystick />}
         {view === 'walk' && <PovHud isMobile={isMobile || touchOnly} />}
         <PlaceHint isMobile={isMobile || touchOnly} />
@@ -580,31 +580,75 @@ function ViewportHud() {
 // ------------------------------------------------------------------ compact bottom-right camera bar
 function CameraBar({ isMobile }: { isMobile: boolean }) {
   const view = useStore((s) => s.view);
+  const project = useStore((s) => s.project)!;
   const setView = useStore((s) => s.setView);
-  const [presetOpen, setPresetOpen] = useState(false);
+  const mutate = useStore((s) => s.mutate);
+  const capture = useScene((s) => s.captureView);
+  const [open, setOpen] = useState(false);
+  const [name, setName] = useState<string | null>(null);
   const barRef = useRef<HTMLDivElement>(null);
-  useOutsideClose(presetOpen, barRef, () => setPresetOpen(false));
+  const close = () => { setOpen(false); setName(null); };
+  useOutsideClose(open, barRef, close);
   const go = (p: 'iso' | 'window' | 'entry' | 'desk') => {
-    setPresetOpen(false);
-    if (view !== '3d') setView('3d');
+    close();
+    if (p !== 'iso' && view !== '3d') setView('3d');
     requestCamera(p);
   };
+  const saved = project.cameraViews ?? [];
+  const { openings } = project.plan;
+  const hasDesk = activeVersion(project)?.items.some((i) => !i.hidden && getProduct(i.productId, project)?.ergo === 'desk');
+  const save = () => {
+    if (!capture || !name?.trim()) return;
+    const pose = capture();
+    if (pose.view !== view) return;
+    const bookmark = { ...pose, id: uid('cam'), name: name.trim() };
+    mutate((p) => { (p.cameraViews ??= []).push(bookmark); });
+    setName(null);
+    useStore.getState().notify('시점을 저장했어요');
+  };
   return (
-    <div className={'camera-bar' + (presetOpen ? ' pop-open' : '')} ref={barRef} role="toolbar" aria-label="카메라">
+    <div className={'camera-bar' + (open ? ' pop-open' : '')} ref={barRef} role="toolbar" aria-label="카메라">
       <button onClick={() => requestCamera('zoom', { f: 1.25 })} aria-label="축소" data-tip="축소 (−)"><Minus /></button>
       <button onClick={() => requestCamera('zoom', { f: 0.8 })} aria-label="확대" data-tip="확대 (+)"><Plus /></button>
-      <button className={presetOpen ? 'on' : ''} onClick={() => setPresetOpen(!presetOpen)} aria-expanded={presetOpen} aria-label="시점">
-        <Navigation className="compass" />{!isMobile && '시점'}<ChevronDown className="chevron" />
+      <button className={open ? 'on' : ''} onClick={() => open ? close() : setOpen(true)} aria-expanded={open} aria-label="시점" data-tip="시점 선택 및 저장">
+        <svg className="compass" viewBox="0 0 24 24" aria-hidden="true">
+          <circle cx="12" cy="12" r="10" fill="none" stroke="currentColor" opacity=".55" />
+          <path d="M12 3L16 13L12 11.5L8 13Z" fill="currentColor" />
+          <path d="M12 21L8 12L12 13.5L16 12Z" fill="currentColor" opacity=".35" />
+        </svg>
+        {!isMobile && '시점'}<ChevronDown className="chevron" />
       </button>
       <button onClick={() => go('iso')} aria-label="전체 보기" data-tip="전체 보기 (0)"><Maximize /></button>
-      <Presence>{presetOpen && (
-        <div className="hud-popover hud-popover-right hud-popover-sm">
+      <Presence>{open && (
+        <div className="hud-popover hud-popover-right camera-menu">
           <div className="popover-list">
-            <button className="popover-item" onClick={() => { setPresetOpen(false); setView(view === 'top' ? '3d' : 'top'); }}>{view === 'top' ? '입체 보기' : '수직 보기'}</button>
-            <button className="popover-item" onClick={() => go('window')}>창가</button>
-            <button className="popover-item" onClick={() => go('entry')}>현관</button>
-            <button className="popover-item" onClick={() => go('desk')}>책상</button>
-            <button className="popover-item" onClick={() => go('iso')}><RotateCcw />카메라 초기화</button>
+            {view !== '2d' && <>
+              <button className="popover-item" onClick={() => { close(); setView(view === 'top' ? '3d' : 'top'); }}>{view === 'top' ? '입체 보기' : '수직 보기'}</button>
+              <button className="popover-item" disabled={!openings.some((o) => o.type === 'window' || o.type === 'balcony')} data-reason="창문이나 발코니가 없어요" onClick={() => go('window')}>창가</button>
+              <button className="popover-item" disabled={!openings.some((o) => o.isEntry)} data-reason="현관문이 지정되지 않았어요" onClick={() => go('entry')}>현관</button>
+              <button className="popover-item" disabled={!hasDesk} data-reason="배치된 책상이 없어요" onClick={() => go('desk')}>책상</button>
+            </>}
+            <button className="popover-item" onClick={() => go('iso')} data-tip="카메라 초기화 (0)"><RotateCcw />카메라 초기화</button>
+            {name === null
+              ? <button className="popover-item" disabled={!capture} data-reason="카메라를 준비하고 있어요" onClick={() => setName(`시점 ${saved.length + 1}`)}><Bookmark />현재 시점 저장</button>
+              : <form className="bookmark-form" onSubmit={(e) => { e.preventDefault(); save(); }}>
+                  <input autoFocus aria-label="시점 이름" value={name} maxLength={40} onFocus={(e) => e.target.select()} onChange={(e) => setName(e.target.value)} />
+                  <button type="submit" disabled={!name.trim()} data-reason="이름을 입력하세요">저장</button>
+                </form>}
+            {saved.map((item) => (
+              <div className="bookmark-row" key={item.id}>
+                <button className="popover-item" data-tip={item.name} onClick={() => {
+                  close();
+                  setView(item.view);
+                  requestCamera('saved', { pose: item });
+                }}>
+                  <span>{item.view === 'top' ? '수직' : item.view.toUpperCase()}</span><b>{item.name}</b>
+                </button>
+                <button className="icon-xs" aria-label={item.name + ' 시점 삭제'} onClick={() => mutate((p) => {
+                  p.cameraViews = p.cameraViews?.filter((c) => c.id !== item.id);
+                })}><Trash2 /></button>
+              </div>
+            ))}
           </div>
         </div>
       )}</Presence>
@@ -892,7 +936,6 @@ function useKeys(planEditActive: boolean) {
             return s.setShow({ people: !s.show.people });
           }
         }
-        if (s.view === '2d' && ['0', '+', '=', '-'].includes(e.key)) return;
         if (e.key === '0') return requestCamera('iso');
         if (e.key === '+' || e.key === '=') return requestCamera('zoom', { f: 0.8 });
         if (e.key === '-') return requestCamera('zoom', { f: 1.25 });

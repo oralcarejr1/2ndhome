@@ -1,8 +1,8 @@
 import { held, startTranslation, translate, type Translation } from './drag';
 import { Lock } from 'lucide-react';
 import { linkedIds, screenBounds, updateAnchor, useCanvasSelection, type Projected } from './selection';
-import { prefersReducedMotion } from '../lib/preferences';
-import { Html, Line, OrbitControls, OrthographicCamera, PerspectiveCamera } from '@react-three/drei';
+import { StudioCamera, planBounds } from './CameraControls';
+import { Html, Line, PerspectiveCamera } from '@react-three/drei';
 import { Canvas, ThreeEvent, useFrame, useThree } from '@react-three/fiber';
 import { memo, Suspense, useEffect, useMemo, useRef, useState } from 'react';
 import * as THREE from 'three';
@@ -21,16 +21,11 @@ import { activeVersion, getProduct, useStore } from '../store/store';
 import type { PlacedItem, PlacedPerson, Product, Project, RefItem, Vec2, Version } from '../types';
 import { Footprint, ItemModel, OutlineBox } from './ItemMesh';
 import { Room3D } from './Room3D';
-import { camForward, useScene, walkJoy } from './sceneState';
+import { useScene, walkJoy } from './sceneState';
 
 const S = 0.01; // cm → m
 
 // ------------------------------------------------------------------ helpers
-function planBounds(p: Project) {
-  const pts = p.plan.rooms.flatMap((r) => r.points).concat(p.plan.walls.flatMap((w) => [w.a, w.b]));
-  return pts.length ? bboxOf(pts) : { minX: 0, minY: 0, maxX: 500, maxY: 400 };
-}
-
 function effectiveMount(item: PlacedItem, prod: Product, ceiling: number): 'floor' | 'wall' | 'ceiling' | 'surface' {
   const dims = effectiveItemDims(item, prod);
   if (prod.mount === 'ceiling' || item.y + dims.h >= ceiling - 3) return 'ceiling';
@@ -133,146 +128,6 @@ function Lights({ project, version }: { project: Project; version: Version }) {
 }
 
 // ------------------------------------------------------------------ cameras & controls
-/** Fit the plan inside the space between the panels, including on portrait displays. */
-function overview(project: Project, width: number, height: number) {
-  const b = planBounds(project);
-  const center = new THREE.Vector3((b.minX + b.maxX) * S / 2, project.plan.ceiling * S * .4, (b.minY + b.maxY) * S / 2);
-  const back = new THREE.Vector3(.35, 1.05, .95).normalize();
-  const right = new THREE.Vector3().crossVectors(new THREE.Vector3(0, 1, 0), back).normalize();
-  const up = new THREE.Vector3().crossVectors(back, right);
-  const slope = Math.tan(Math.PI / 8); // half of 45° vertical field of view
-  const horizontal = slope * Math.max(1, width) / Math.max(1, height) * .93;
-  const vertical = slope * Math.max(.4, 1 - 152 / Math.max(1, height));
-  let distance = 1;
-  for (const x of [b.minX, b.maxX]) for (const z of [b.minY, b.maxY]) for (const y of [0, project.plan.ceiling]) {
-    const corner = new THREE.Vector3(x * S, y * S, z * S).sub(center);
-    const required = Math.max(Math.abs(corner.dot(right)) / horizontal, Math.abs(corner.dot(up)) / vertical);
-    distance = Math.max(distance, required + corner.dot(back));
-  }
-  return { pos: center.clone().addScaledVector(back, distance).toArray(), target: center.toArray() };
-}
-
-function Cameras({ project }: { project: Project }) {
-  const view = useStore((s) => s.view);
-  const { size } = useThree();
-  const b = useMemo(() => planBounds(project), [project.id, project.plan.rooms.length, project.plan.walls.length]);
-  const cx = ((b.minX + b.maxX) / 2) * S;
-  const cz = ((b.minY + b.maxY) / 2) * S;
-  const span = Math.max(b.maxX - b.minX, b.maxY - b.minY) * S;
-  const zoom = Math.min(size.width / (span * 1.15), size.height / ((b.maxY - b.minY) * S * 1.4 + 0.5));
-  const initPersp = useMemo(() =>
-    useScene.getState().camSaved[project.id] ?? overview(project, size.width, size.height),
-    [project.id, view === '3d', size.width, size.height]);
-
-  const initTopPos = useMemo(() => [cx, 20, cz] as [number, number, number], [project.id, view === 'top']);
-  const initTopTarget = useMemo(() => [cx, 0, cz] as [number, number, number], [project.id, view === 'top']);
-
-  if (view === 'walk') return <WalkCamera key="walk" project={project} />;
-  if (view === 'top')
-    return (
-      <>
-        <OrthographicCamera key={`ortho-${project.id}`} makeDefault position={initTopPos} zoom={zoom} near={0.1} far={100} up={[0, 0, -1]} />
-        <TopControls key={`topctl-${project.id}`} initialTarget={initTopTarget} />
-      </>
-    );
-  return (
-    <>
-      <PerspectiveCamera key={`persp-${project.id}`} makeDefault position={initPersp.pos} fov={45} near={0.05} far={200} />
-      <PerspControls key={`perspctl-${project.id}`} projectId={project.id} initialTarget={initPersp.target} />
-    </>
-  );
-}
-
-function TopControls({ initialTarget }: { initialTarget: [number, number, number] }) {
-  const cam = useThree((s) => s.camera);
-  const dragging = useScene((s) => s.dragging);
-  const ctrlRef = useRef<{ target: THREE.Vector3; update: () => void } | null>(null);
-  useEffect(() => {
-    camForward.x = 0;
-    camForward.z = -1;
-    if (ctrlRef.current) {
-      ctrlRef.current.target.set(initialTarget[0], initialTarget[1], initialTarget[2]);
-      ctrlRef.current.update();
-    }
-  }, [initialTarget, cam]);
-  if (!(cam as THREE.OrthographicCamera).isOrthographicCamera) return null;
-  return (
-    <OrbitControls
-      ref={ctrlRef as never}
-      target={initialTarget}
-      makeDefault
-      enableRotate={false}
-      enabled={!dragging}
-      screenSpacePanning
-      mouseButtons={{ LEFT: THREE.MOUSE.PAN, MIDDLE: THREE.MOUSE.DOLLY, RIGHT: THREE.MOUSE.PAN }}
-      touches={{ ONE: THREE.TOUCH.PAN, TWO: THREE.TOUCH.DOLLY_PAN }}
-    />
-  );
-}
-
-function PerspControls({ projectId, initialTarget }: { projectId: string; initialTarget: [number, number, number] }) {
-  const cam = useThree((s) => s.camera);
-  const dragging = useScene((s) => s.dragging);
-  const ctrlRef = useRef<{ target: THREE.Vector3; update: () => void } | null>(null);
-  const lastRef = useRef<{ pos: [number, number, number]; target: [number, number, number] } | null>(null);
-  const fwdTmp = useMemo(() => new THREE.Vector3(), []);
-
-  const syncForward = () => {
-    if (!(cam as THREE.PerspectiveCamera).isPerspectiveCamera || (cam as THREE.PerspectiveCamera).fov === 70) return;
-    cam.getWorldDirection(fwdTmp);
-    if (Math.hypot(fwdTmp.x, fwdTmp.z) > 0.001) {
-      camForward.x = fwdTmp.x;
-      camForward.z = fwdTmp.z;
-    }
-  };
-
-  useEffect(() => {
-    if (ctrlRef.current) {
-      ctrlRef.current.target.set(initialTarget[0], initialTarget[1], initialTarget[2]);
-      ctrlRef.current.update();
-      syncForward();
-    }
-  }, [initialTarget, cam]);
-
-  const snapshot = () => {
-    const c = ctrlRef.current;
-    if (!c || !(cam as THREE.PerspectiveCamera).isPerspectiveCamera || (cam as THREE.PerspectiveCamera).fov === 70) return;
-    syncForward();
-    lastRef.current = {
-      pos: [cam.position.x, cam.position.y, cam.position.z],
-      target: [c.target.x, c.target.y, c.target.z],
-    };
-  };
-
-  const commitSave = () => {
-    snapshot();
-    if (!lastRef.current) return;
-    const prev = useScene.getState().camSaved;
-    useScene.getState().set({
-      camSaved: { ...prev, [projectId]: lastRef.current },
-    });
-  };
-
-  useEffect(() => () => commitSave(), [projectId]);
-
-  if (!(cam as THREE.PerspectiveCamera).isPerspectiveCamera || (cam as THREE.PerspectiveCamera).fov === 70) return null;
-  return (
-    <OrbitControls
-      ref={ctrlRef as never}
-      target={initialTarget}
-      makeDefault
-      enabled={!dragging}
-      maxPolarAngle={Math.PI / 2 - 0.03}
-      minDistance={0.8}
-      maxDistance={40}
-      enableDamping
-      dampingFactor={0.12}
-      onChange={snapshot}
-      onEnd={commitSave}
-    />
-  );
-}
-
 function WalkCamera({ project }: { project: Project }) {
   const profile = project.profiles.find((p) => p.id === project.activeProfileId) ?? project.profiles[0];
   const a = anthro(profile?.height ?? 170);
@@ -1575,158 +1430,6 @@ function Labels({ project, version }: { project: Project; version: Version }) {
   );
 }
 
-interface CamAnim {
-  t0: number;
-  dur: number;
-  p0: THREE.Vector3;
-  p1: THREE.Vector3;
-  tgt0: THREE.Vector3;
-  tgt1: THREE.Vector3;
-}
-
-function CameraRig({ project, version }: { project: Project; version: Version }) {
-  const req = useScene((s) => s.camReq);
-  const { camera, invalidate, size } = useThree();
-  const controls = useThree((st) => st.controls) as unknown as {
-    target: THREE.Vector3;
-    update: () => void;
-    addEventListener?: (e: string, cb: () => void) => void;
-    removeEventListener?: (e: string, cb: () => void) => void;
-  } | null;
-  const animRef = useRef<CamAnim | null>(null);
-
-  // Cancel smooth camera flight immediately if user starts orbiting/panning manually
-  useEffect(() => {
-    if (!controls?.addEventListener) return;
-    const cancel = () => {
-      animRef.current = null;
-    };
-    controls.addEventListener('start', cancel);
-    return () => controls.removeEventListener?.('start', cancel);
-  }, [controls]);
-
-  useEffect(() => {
-    if (!req || !controls) return;
-
-    // Support zoom buttons in Top (OrthographicCamera) view too
-    if ((camera as THREE.OrthographicCamera).isOrthographicCamera) {
-      if (req.preset === 'zoom') {
-        const ortho = camera as THREE.OrthographicCamera;
-        ortho.zoom = Math.max(15, Math.min(400, ortho.zoom / (req.f ?? 1)));
-        ortho.updateProjectionMatrix();
-        invalidate();
-      }
-      return;
-    }
-
-    if (!(camera as THREE.PerspectiveCamera).isPerspectiveCamera) return;
-    const b = planBounds(project);
-    const cx = ((b.minX + b.maxX) / 2) * S;
-    const cz = ((b.minY + b.maxY) / 2) * S;
-    const plan = project.plan;
-    const openingFrame = (pred: (o: (typeof plan.openings)[number]) => boolean) => {
-      const o = plan.openings.find(pred);
-      const w = o && plan.walls.find((x) => x.id === o.wallId);
-      if (!o || !w) return null;
-      const dx = w.b[0] - w.a[0];
-      const dz = w.b[1] - w.a[1];
-      const L = Math.hypot(dx, dz) || 1;
-      const px = w.a[0] + (dx / L) * o.pos;
-      const pz = w.a[1] + (dz / L) * o.pos;
-      let nx = -dz / L;
-      let nz = dx / L;
-      if ((cx / S - px) * nx + (cz / S - pz) * nz < 0) {
-        nx = -nx;
-        nz = -nz;
-      }
-      return { px: px * S, pz: pz * S, nx, nz };
-    };
-
-    let pos: THREE.Vector3 | null = null;
-    let tgt: THREE.Vector3 | null = null;
-    if (req.preset === 'iso') {
-      const frame = overview(project, size.width, size.height);
-      pos = new THREE.Vector3(...frame.pos);
-      tgt = new THREE.Vector3(...frame.target);
-    } else if (req.preset === 'window') {
-      const f = openingFrame((o) => o.type === 'window' || o.type === 'balcony');
-      if (f) {
-        pos = new THREE.Vector3(f.px + f.nx * 3.4, 1.55, f.pz + f.nz * 3.4);
-        tgt = new THREE.Vector3(f.px, 1.0, f.pz);
-      }
-    } else if (req.preset === 'entry') {
-      const f = openingFrame((o) => !!o.isEntry);
-      if (f) {
-        pos = new THREE.Vector3(f.px + f.nx * 0.5, 1.6, f.pz + f.nz * 0.5);
-        tgt = new THREE.Vector3(f.px + f.nx * 4, 0.9, f.pz + f.nz * 4 + 0.001);
-      }
-    } else if (req.preset === 'desk') {
-      const deskOf = (builtin: boolean) =>
-        version.items.find((i) => {
-          const pr = getProduct(i.productId, project);
-          return pr?.ergo === 'desk' && !!pr.builtin === builtin;
-        });
-      const desk = deskOf(true) ?? deskOf(false);
-      if (desk) {
-        const r = deg2rad(desk.rot);
-        const fx = Math.sin(r);
-        const fz = Math.cos(r);
-        pos = new THREE.Vector3((desk.x + fx * 230) * S, 1.5, (desk.z + fz * 230) * S);
-        tgt = new THREE.Vector3((desk.x + 60) * S, 0.85, desk.z * S);
-      }
-    } else if (req.preset === 'focus' && req.x != null && req.z != null) {
-      const off = camera.position.clone().sub(controls.target);
-      off.setLength(Math.min(Math.max(off.length(), 2.5), 4.5));
-      tgt = new THREE.Vector3(req.x * S, 0.5, req.z * S);
-      pos = tgt.clone().add(off);
-    } else if (req.preset === 'zoom') {
-      const off = camera.position.clone().sub(controls.target).multiplyScalar(req.f ?? 1);
-      off.setLength(Math.max(0.8, Math.min(40, off.length())));
-      pos = controls.target.clone().add(off);
-      tgt = controls.target.clone();
-    }
-
-    if (pos || tgt) {
-      animRef.current = {
-        t0: performance.now(),
-        dur: prefersReducedMotion() ? 1 : req.preset === 'zoom' ? 150 : 350,
-        p0: camera.position.clone(),
-        p1: pos ?? camera.position.clone(),
-        tgt0: controls.target.clone(),
-        tgt1: tgt ?? controls.target.clone(),
-      };
-      invalidate();
-    }
-  }, [req]);
-
-  useFrame(() => {
-    const a = animRef.current;
-    if (!a || !controls) return;
-    const raw = Math.min(1, (performance.now() - a.t0) / a.dur);
-    const u = 1 - Math.pow(1 - raw, 3); // cubic ease-out
-    camera.position.lerpVectors(a.p0, a.p1, u);
-    controls.target.lerpVectors(a.tgt0, a.tgt1, u);
-    controls.update();
-    if (raw < 1) {
-      invalidate();
-    } else {
-      animRef.current = null;
-      const prev = useScene.getState().camSaved;
-      useScene.getState().set({
-        camSaved: {
-          ...prev,
-          [project.id]: {
-            pos: [camera.position.x, camera.position.y, camera.position.z],
-            target: [controls.target.x, controls.target.y, controls.target.z],
-          },
-        },
-      });
-    }
-  });
-
-  return null;
-}
-
 function FloorGrid({ project }: { project: Project }) {
   const on = useStore((s) => s.show.grid);
   const theme = useStore((s) => s.theme);
@@ -1850,7 +1553,7 @@ export function Viewport() {
           const s = useStore.getState();
           const d = downRef.current;
           const moved = Math.hypot(e.clientX - d.x, e.clientY - d.y) > tapThreshold(d.pointerType);
-          if (e.button === 0 && !e.shiftKey && !moved && !d.hadMulti && s.view !== 'walk' && !s.placing && !s.placingPerson && !s.measure && !useScene.getState().dragging) s.select([]);
+          if (!held.pan && e.button === 0 && !e.shiftKey && !moved && !d.hadMulti && s.view !== 'walk' && !s.placing && !s.placingPerson && !s.measure && !useScene.getState().dragging) s.select([]);
         }}
         onContextMenu={(e) => e.preventDefault()}
       >
@@ -1858,7 +1561,8 @@ export function Viewport() {
         <Suspense fallback={null}>
           <Env />
           <Lights project={project} version={version} />
-          <Cameras project={project} />
+          {view === 'walk' ? <WalkCamera project={project} /> : (view === '3d' || view === 'top') &&
+            <StudioCamera key={project.id + view} project={project} version={version} top={view === 'top'} />}
           <group scale={S}>
             <Room3D plan={project.plan} finishes={version.finishes} wallMode={show.walls} view={view} showCeiling={show.ceiling} />
             <Interaction project={project} version={version} />
@@ -1878,7 +1582,6 @@ export function Viewport() {
           </group>
           <ShotTaker version={version} />
           <ThumbRegistrar version={version} />
-          <CameraRig project={project} version={version} />
         </Suspense>
       </Canvas>
     </div>

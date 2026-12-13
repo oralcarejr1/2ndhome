@@ -8,10 +8,8 @@ import {
   FlipVertical2,
   Hand,
   Image as ImageIcon,
-  Minus,
   Lock,
   MousePointer2,
-  Plus,
   Ruler,
   Spline,
   Square,
@@ -25,7 +23,8 @@ import { add, bboxOf, closestOnSeg, dist, localToWorld, mul, norm, normDeg, poin
 import { mirrorProject, type MirrorAxis } from '../lib/mirror';
 import { computePinchViewBox, dragThreshold, tapThreshold } from '../lib/touch';
 import { useImageUrl } from '../scene/ItemMesh';
-import { camForward, useScene } from '../scene/sceneState';
+import { useScene } from '../scene/sceneState';
+import { usePlanCamera } from './usePlanCamera';
 import { compressImage, storeImage } from '../store/persistence';
 import { activeVersion, getProduct, useStore } from '../store/store';
 import type { Opening, OpeningType, Vec2, Wall } from '../types';
@@ -173,39 +172,9 @@ export function PlanEditor({
   const bounds = useMemo(() => {
     const pts = plan.walls.flatMap((w) => [w.a, w.b]).concat(plan.rooms.flatMap((r) => r.points));
     return pts.length ? bboxOf(pts) : { minX: 0, minY: 0, maxX: 600, maxY: 450 };
-  }, [project.id]);
+  }, [plan.rooms, plan.walls]);
 
-  const [vb, setVb] = useState(() => {
-    const saved = useScene.getState().planVb[project.id];
-    return saved ?? { x: bounds.minX - 80, y: bounds.minY - 80, w: bounds.maxX - bounds.minX + 160, h: bounds.maxY - bounds.minY + 160 };
-  });
-
-  // Restore saved viewbox when switching project
-  useEffect(() => {
-    const saved = useScene.getState().planVb[project.id];
-    setVb(saved ?? { x: bounds.minX - 80, y: bounds.minY - 80, w: bounds.maxX - bounds.minX + 160, h: bounds.maxY - bounds.minY + 160 });
-  }, [project.id]);
-
-  // Persist 2D zoom/pan across 2D ↔ 3D switches and align NudgePad with 2D North-up axes
-  const vbRef = useRef(vb);
-  vbRef.current = vb;
-  useEffect(() => {
-    camForward.x = 0;
-    camForward.z = -1;
-    return () => {
-      const prev = useScene.getState().planVb;
-      useScene.getState().set({ planVb: { ...prev, [project.id]: vbRef.current } });
-    };
-  }, [project.id]);
-
-  const [size, setSize] = useState({ w: 800, h: 600 });
-  useEffect(() => {
-    const el = svgRef.current;
-    if (!el) return;
-    const ro = new ResizeObserver(() => setSize({ w: el.clientWidth, h: el.clientHeight }));
-    ro.observe(el);
-    return () => ro.disconnect();
-  }, []);
+  const { vb, setVb, size } = usePlanCamera(project.id, bounds, svgRef);
   const aspect = size.h / Math.max(1, size.w);
   const vbh = vb.w * aspect;
   const vby = vb.y + (vb.h - vbh) / 2;
@@ -301,7 +270,7 @@ export function PlanEditor({
         ids: [entries[0][0], entries[1][0]],
         p1Start: [...entries[0][1]] as Vec2,
         p2Start: [...entries[1][1]] as Vec2,
-        origVb: { ...vbRef.current },
+        origVb: { ...vb },
         aspect,
       };
       return;
@@ -644,14 +613,6 @@ export function PlanEditor({
       else pp.plan.rooms = pp.plan.rooms.filter((r) => r.id !== sel.id);
     });
     setSel(null);
-  };
-
-  const onWheel = (e: React.WheelEvent) => {
-    const p = toPlan(e);
-    const f = Math.exp(e.deltaY * 0.0015);
-    const nw = Math.min(5000, Math.max(80, vb.w * f));
-    const ff = nw / vb.w;
-    setVb({ x: p[0] - (p[0] - vb.x) * ff, y: p[1] - (p[1] - vb.y) * ff, w: nw, h: vb.h * ff });
   };
 
   const furniture = useMemo(() => (showFurn ? resolveItems(project, v) : []), [showFurn, project, v]);
@@ -1045,7 +1006,6 @@ export function PlanEditor({
             if (tool === 'wall') finishWall();
             if (tool === 'room') finishRoom();
           }}
-          onWheel={onWheel}
           style={{
             cursor: !editing && (placing || placingPerson) ? 'crosshair' : tool === 'pan' ? 'grab' : tool === 'select' || tool === 'furn' ? 'default' : 'crosshair',
           }}
@@ -1318,15 +1278,6 @@ export function PlanEditor({
           {(tool === 'wall' || tool === 'room') && hover && <circle cx={hover[0]} cy={hover[1]} r={4 * px} fill={P.accent} style={{ pointerEvents: 'none' }} />}
         </svg>
 
-        <div className="fp2d-zoom-bar">
-          <button onClick={() => setVb((o) => ({ x: o.x + o.w * 0.125, y: o.y + o.h * 0.125, w: o.w * 0.75, h: o.h * 0.75 }))} data-tip="확대" aria-label="확대">
-            <Plus size={13} />
-          </button>
-          <button onClick={() => setVb((o) => ({ x: o.x - o.w * 0.165, y: o.y - o.h * 0.165, w: o.w * 1.33, h: o.h * 1.33 }))} data-tip="축소" aria-label="축소">
-            <Minus size={13} />
-          </button>
-          <button onClick={() => setVb({ x: bounds.minX - 80, y: bounds.minY - 80, w: bounds.maxX - bounds.minX + 160, h: bounds.maxY - bounds.minY + 160 })}>전체</button>
-        </div>
       </div>
 
       {editing && panelEl && createPortal(planInspectorContent, panelEl)}

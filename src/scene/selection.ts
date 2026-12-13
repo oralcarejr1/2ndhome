@@ -1,7 +1,7 @@
 import { useEffect, useRef } from 'react';
 import { dragThreshold } from '../lib/touch';
 import { useScene, requestCamera, type ScreenRect } from './sceneState';
-import { activeVersion, useStore } from '../store/store';
+import { activeVersion, getProduct, useStore } from '../store/store';
 import type { Vec2 } from '../types';
 
 export type Projected = Map<string, ScreenRect>;
@@ -40,9 +40,25 @@ export function focusSelection(ids = useStore.getState().selection) {
   if (!v) return;
   const selected = [...v.items, ...v.people].filter((it) => ids.includes(it.id));
   if (!selected.length) return;
-  const x = selected.reduce((n, it) => n + it.x, 0) / selected.length;
-  const z = selected.reduce((n, it) => n + it.z, 0) / selected.length;
-  requestCamera('focus', { x, z });
+  const project = useStore.getState().project;
+  const bounds = selected.map((it) => {
+    const d = 'productId' in it ? it.dims ?? getProduct(it.productId, project)?.dims : undefined;
+    const rad = it.rot * Math.PI / 180;
+    const cos = Math.abs(Math.cos(rad));
+    const sin = Math.abs(Math.sin(rad));
+    const dx = d ? (cos * d.w + sin * d.d) / 2 : 25;
+    const dz = d ? (sin * d.w + cos * d.d) / 2 : 25;
+    return { x0: it.x - dx, x1: it.x + dx, z0: it.z - dz, z1: it.z + dz, y0: it.y, y1: it.y + (d?.h ?? 160) };
+  });
+  const mid = (low: 'x0' | 'z0' | 'y0', high: 'x1' | 'z1' | 'y1') => {
+    const a = Math.min(...bounds.map((b) => b[low]));
+    const b = Math.max(...bounds.map((b) => b[high]));
+    return [(a + b) / 2, b - a];
+  };
+  const [x, w] = mid('x0', 'x1');
+  const [z, d] = mid('z0', 'z1');
+  const [y, h] = mid('y0', 'y1');
+  requestCamera('focus', { x, z, y, span: Math.max(w, d, h) });
 }
 
 type CanvasElement = HTMLCanvasElement | SVGSVGElement;

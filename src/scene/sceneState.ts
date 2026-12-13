@@ -1,4 +1,5 @@
 import { create } from 'zustand';
+import type { CameraPose } from '../types';
 import type { SnapGuide } from '../lib/snap';
 
 export interface Ghost {
@@ -25,6 +26,16 @@ export interface PlanViewBox {
 export interface ScreenRect { left: number; top: number; right: number; bottom: number }
 export interface CanvasMenu { x: number; y: number; hits: string[] }
 
+type CameraRequest = {
+  preset: 'iso' | 'window' | 'entry' | 'desk' | 'focus' | 'zoom' | 'saved';
+  x?: number;
+  z?: number;
+  y?: number;
+  span?: number;
+  f?: number;
+  pose?: CameraPose;
+};
+
 interface SceneState {
   anchor: ScreenRect | null;
   menu: CanvasMenu | null;
@@ -45,7 +56,8 @@ interface SceneState {
   walkPose: 'stand' | 'sit' | 'lie';
   walkSurface: number;
   walkTarget: { x: number; z: number; t: number } | null;
-  camReq: { preset: 'iso' | 'window' | 'entry' | 'desk' | 'focus' | 'zoom'; t: number; x?: number; z?: number; f?: number } | null;
+  camReq: CameraRequest | null;
+  captureView: (() => CameraPose) | null;
   camSaved: Record<string, SavedCamera>;
   planVb: Record<string, PlanViewBox>;
   captureThumb: (() => void) | null;
@@ -72,14 +84,15 @@ export const useScene = create<SceneState>((set) => ({
   walkSurface: 45,
   walkTarget: null,
   camReq: null,
+  captureView: null,
   camSaved: {},
   planVb: {},
   captureThumb: null,
   set: (p) => set(p),
 }));
 
-export function requestCamera(preset: NonNullable<SceneState['camReq']>['preset'], extra: { x?: number; z?: number; f?: number } = {}) {
-  useScene.getState().set({ camReq: { preset, t: Date.now(), ...extra } });
+export function requestCamera(preset: CameraRequest['preset'], extra: Omit<CameraRequest, 'preset'> = {}) {
+  useScene.getState().set({ camReq: { preset, ...extra } });
 }
 
 /** Live virtual joystick vector for 1st-person mobile walkthrough (read in useFrame with zero re-renders). */
