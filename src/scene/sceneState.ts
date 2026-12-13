@@ -21,13 +21,20 @@ export interface PlanViewBox {
   h: number;
 }
 
+export interface ScreenRect { left: number; top: number; right: number; bottom: number }
+export interface CanvasMenu { x: number; y: number; hits: string[] }
+
 interface SceneState {
+  anchor: ScreenRect | null;
+  menu: CanvasMenu | null;
+  box: ScreenRect | null;
   guides: SnapGuide[];
   ghost: Ghost | null;
   ghostManualRot: boolean;
   /** name of the furniture the placed / dragged item is being put on top of */
   stackOn: string | null;
   dragging: boolean;
+  moveOrigin: { id: string; ids: string[]; x: number; z: number } | null;
   rotating: { id: string; rot: number; x: number; y: number; z: number } | null;
   measures: { a: [number, number, number]; b: [number, number, number] }[];
   measureStart: [number, number, number] | null;
@@ -45,11 +52,15 @@ interface SceneState {
 }
 
 export const useScene = create<SceneState>((set) => ({
+  anchor: null,
+  menu: null,
+  box: null,
   guides: [],
   ghost: null,
   ghostManualRot: false,
   stackOn: null,
   dragging: false,
+  moveOrigin: null,
   rotating: null,
   measures: [],
   measureStart: null,

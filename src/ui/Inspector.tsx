@@ -750,7 +750,8 @@ function ItemInspector({ it }: { it: PlacedItem }) {
         <button className="btn-link-icon" onClick={() => up((x) => (x.locked = !x.locked))} data-tip={it.locked ? '고정 해제 (L)' : '고정 (L)'} aria-label="고정 전환">
           {it.locked ? <Unlock size={14} /> : <Lock size={14} />}
         </button>
-        <button className="btn-link-icon" onClick={() => up((x) => (x.hidden = true))} data-tip="숨기기 (H)" aria-label="숨기기">
+        <button className="btn-link-icon" onClick={() => it.hidden ? up((x) => (x.hidden = false)) : useStore.getState().hideSelected()}
+          data-tip={it.hidden ? '다시 표시' : '숨기기 (H)'} aria-label={it.hidden ? '다시 표시' : '숨기기'}>
           <EyeOff size={14} />
         </button>
         <button className="btn-link-icon danger" onClick={removeSelected} disabled={it.locked} data-reason="먼저 고정을 해제하세요" data-tip="삭제 (Delete)" aria-label="삭제">

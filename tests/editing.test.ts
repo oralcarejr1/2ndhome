@@ -76,4 +76,37 @@ describe('edit sessions', () => {
     current();
     expect(state().past).toHaveLength(1);
   });
+
+  it('duplicates in selection order, preserves spacing and keeps copies independent', () => {
+    const source = activeVersion(state().project)!.items.slice(0, 2).reverse();
+    const ids = state().duplicateItems(source.map((it) => it.id), 0);
+    const items = activeVersion(state().project)!.items;
+    const copies = ids.map((id) => items.find((it) => it.id === id)!);
+    expect(copies.map(({ x, z }) => [x, z])).toEqual(source.map(({ x, z }) => [x, z]));
+    expect(copies.every((it) => !it.locked)).toBe(true);
+    expect(state().past).toHaveLength(1);
+    state().undo();
+    expect(activeVersion(state().project)!.items).toHaveLength(items.length - 2);
+    expect(state().selection).toEqual([]);
+  });
+
+  it('rotates a multi-selection around one pivot and skips locked items on removal', () => {
+    const start = activeVersion(state().project)!.items.slice(0, 3);
+    const [a, b, locked] = start;
+    state().updateItems([locked.id], (it) => (it.locked = true));
+    state().select(start.map((it) => it.id));
+    state().rotateSelected(90);
+    const [left, right, fixed] = activeVersion(state().project)!.items;
+    expect(left.x - right.x).toBeCloseTo(a.z - b.z);
+    expect(left.z - right.z).toBeCloseTo(b.x - a.x);
+    expect(fixed.x).toBe(locked.x);
+    expect(fixed.rot).toBe(locked.rot);
+    const before = state().project;
+    state().removeSelected();
+    expect(state().selection).toEqual([locked.id]);
+    expect(state().toast?.undo).toBe(before);
+    state().undo();
+    expect(state().project).toBe(before);
+    expect(state().toast).toBeNull();
+  });
 });

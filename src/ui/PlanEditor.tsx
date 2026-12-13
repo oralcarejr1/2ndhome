@@ -1,3 +1,5 @@
+import { held, startTranslation, translate, type Translation } from '../scene/drag';
+import { linkedIds, updateAnchor, useCanvasSelection, type Projected } from '../scene/selection';
 import { EditRange } from './Numeric';
 import {
   Columns2,
@@ -7,6 +9,7 @@ import {
   Hand,
   Image as ImageIcon,
   Minus,
+  Lock,
   MousePointer2,
   Plus,
   Ruler,
@@ -14,14 +17,14 @@ import {
   Square,
   Trash2,
 } from 'lucide-react';
-import { useEffect, useMemo, useRef, useState } from 'react';
+import { useEffect, useLayoutEffect, useMemo, useRef, useState } from 'react';
 import { createPortal } from 'react-dom';
 import { defaultElev } from '../catalog/products';
 import { computeIssues, doorSwingPoly, resolveItems, type Issue } from '../lib/analysis';
-import { add, bboxOf, closestOnSeg, dist, localToWorld, mul, norm, normDeg, polyArea, polyCentroid, pyeong, rad2deg, snap, sub, uid, wallPoly } from '../lib/geometry';
+import { add, bboxOf, closestOnSeg, dist, localToWorld, mul, norm, normDeg, pointInPoly, polyArea, polyCentroid, pyeong, rad2deg, snap, sub, uid, wallPoly } from '../lib/geometry';
 import { mirrorProject, type MirrorAxis } from '../lib/mirror';
-import { effectiveItemDims, snapFloorItem, type SnapGuide } from '../lib/snap';
-import { canStack, hostBodies, pickSupport, stackDragContext, type StackDrag } from '../lib/stack';
+import { snapFloorItem, type SnapGuide } from '../lib/snap';
+import { canStack, hostBodies, pickSupport } from '../lib/stack';
 import { computePinchViewBox, dragThreshold, tapThreshold } from '../lib/touch';
 import { useImageUrl } from '../scene/ItemMesh';
 import { camForward, useScene } from '../scene/sceneState';
@@ -238,7 +241,10 @@ export function PlanEditor({
     startScreen: Vec2;
     orig: unknown;
     moved: boolean;
-    stack?: StackDrag | null;
+    finish?: (cancel?: boolean) => void;
+    duplicate?: boolean;
+    additive?: boolean;
+    move?: Translation | null;
     deselectOnTap?: 'furn' | 'plan';
     selectOnTap?: string[];
   }>(null);
@@ -252,14 +258,41 @@ export function PlanEditor({
   }>(null);
   const lookup = (pid: string) => getProduct(pid, project);
 
-  const clearDrag = () => {
-    if (drag.current?.moved) useScene.getState().set({ dragging: false, stackOn: null });
+  const clearDrag = (cancel = true) => {
+    const d = drag.current;
     drag.current = null;
+    if (!d) return;
+    d.finish?.(cancel);
+    if (cancel && d.kind === 'pan' && d.moved) setVb(d.orig as typeof vb);
+    if (d.moved) useScene.getState().set({ dragging: false, guides: [], stackOn: null, moveOrigin: null });
+    svgRef.current?.classList.remove('moving');
     setGuides2d([]);
     setRotReadout(null);
   };
+  useEffect(() => {
+    const stop = () => {
+      clearDrag();
+      pointersRef.current.clear();
+      if (pinchRef.current) setVb(pinchRef.current.origVb);
+      pinchRef.current = null;
+    };
+    const escape = (e: KeyboardEvent) => {
+      if (e.key !== 'Escape' || (!drag.current && !pinchRef.current)) return;
+      e.preventDefault();
+      e.stopPropagation();
+      stop();
+    };
+    window.addEventListener('keydown', escape, true);
+    window.addEventListener('blur', stop);
+    return () => {
+      stop();
+      window.removeEventListener('keydown', escape, true);
+      window.removeEventListener('blur', stop);
+    };
+  }, [project.id, v.id, editing]);
 
   const onDown = (e: React.PointerEvent) => {
+    if (e.button === 2) return;
     svgRef.current?.setPointerCapture?.(e.pointerId);
     pointersRef.current.set(e.pointerId, [e.clientX, e.clientY]);
 
@@ -280,6 +313,12 @@ export function PlanEditor({
 
     const p = toPlan(e);
     const st = useStore.getState();
+
+    if (held.pan && e.button === 0 || e.button === 1) {
+      const start: Vec2 = [e.clientX, e.clientY];
+      drag.current = { kind: 'pan', start, startScreen: start, pointerId: e.pointerId, pointerType: e.pointerType, orig: { ...vb }, moved: false };
+      return;
+    }
 
     // 2D Ghost Placement click
     if (!editing && e.button === 0 && (st.placing || st.placingPerson)) {
@@ -321,29 +360,13 @@ export function PlanEditor({
     if (tool === 'furn' && t?.dataset.k === 'furn' && e.button === 0) {
       const id = t.dataset.id!;
       const it = v.items.find((i) => i.id === id);
-      const groupIds = it?.groupId && !e.shiftKey ? v.items.filter((i) => i.groupId === it.groupId).map((i) => i.id) : [id];
-      if (e.shiftKey) {
-        st.select([id], true);
-      } else if (e.pointerType === 'touch' && !st.selection.includes(id)) {
-        // 2-step touch on 2D floorplan: tap selects unselected item, dragging pans without accidentally moving furniture
-        drag.current = {
-          kind: 'pan',
-          pointerId: e.pointerId,
-          pointerType: e.pointerType,
-          start: screenPt,
-          startScreen: screenPt,
-          orig: { ...vb },
-          moved: false,
-          selectOnTap: groupIds,
-        };
-        return;
-      } else if (!st.selection.includes(id)) {
-        st.select(groupIds);
-      }
-      const ids = (useStore.getState().selection.includes(id) ? useStore.getState().selection : groupIds).filter((x) => !v.items.find((i) => i.id === x)?.locked);
-      const orig = new Map(ids.map((x) => [x, { ...(v.items.find((i) => i.id === x) ?? { x: 0, z: 0, rot: 0 }) }]));
-      const stack = ids.length === 1 && ids[0] === id ? stackDragContext(v.items, ids, id, lookup) : null;
-      drag.current = { kind: 'furn', pointerId: e.pointerId, pointerType: e.pointerType, id, start: p, startScreen: screenPt, orig, moved: false, stack };
+      const groupIds = e.shiftKey ? [id] : linkedIds(id);
+      const pan = it?.locked || (e.pointerType === 'touch' && !st.selection.includes(id));
+      drag.current = {
+        kind: pan ? 'pan' : 'furn', pointerId: e.pointerId, pointerType: e.pointerType, id,
+        start: pan ? screenPt : p, startScreen: screenPt, orig: pan ? { ...vb } : null, moved: false,
+        duplicate: e.altKey, selectOnTap: groupIds, additive: e.shiftKey,
+      };
       return;
     }
     if (tool === 'pan' || e.button === 1 || ((tool === 'select' || tool === 'furn') && !t)) {
@@ -450,8 +473,8 @@ export function PlanEditor({
           const dims = st.placing.dims ?? prod.dims;
           const prevRot = useScene.getState().ghost?.rot ?? 0;
           const manual = useScene.getState().ghostManualRot;
-          // over a desk / cabinet: put it on top (Alt: keep it on the floor)
-          if (!e.altKey && canStack(prod, dims.h)) {
+          // over a desk / cabinet: put it on top (S: keep it on the floor)
+          if (!held.free && canStack(prod, dims.h)) {
             const hit = pickSupport(hostBodies(v.items, lookup), () => p, { prod, ...dims }, prevRot, plan.ceiling, { faceHost: !manual });
             if (hit) {
               useScene.getState().set({ ghost: { x: hit.x, z: hit.z, y: hit.y, rot: hit.rot, valid: true }, stackOn: hit.host.it.label || hit.host.prod.name });
@@ -460,7 +483,7 @@ export function PlanEditor({
             }
           }
           const others = v.items.filter((i) => !i.hidden);
-          const sn = e.altKey
+          const sn = held.free
             ? { x: p[0], z: p[1], rot: prevRot, guides: [] }
             : snapFloorItem(project, dims, p[0], p[1], prevRot, others, st.snap, { autoOrient: manual ? 'none' : 'faceRoom' });
           useScene.getState().set({ ghost: { x: sn.x, z: sn.z, y: defaultElev(prod, plan.ceiling), rot: sn.rot, valid: true }, stackOn: null });
@@ -482,6 +505,7 @@ export function PlanEditor({
       if (!d.moved) {
         if (movedPx < dragThreshold(d.pointerType)) return;
         d.moved = true;
+        svgRef.current?.classList.add('moving');
       }
       const o = d.orig as typeof vb;
       const r = svgRef.current!.getBoundingClientRect();
@@ -491,93 +515,26 @@ export function PlanEditor({
     if (!d.moved) {
       if (Math.hypot(e.clientX - d.startScreen[0], e.clientY - d.startScreen[1]) < dragThreshold(d.pointerType)) return;
       d.moved = true;
-      useStore.getState().checkpoint();
+      d.finish = st.beginEdit();
+      if (d.kind === 'furn' && d.id) d.move = startTranslation(d.id, !!d.duplicate);
+      svgRef.current?.classList.add('moving');
       useScene.getState().set({ dragging: true });
     }
     if (d.kind === 'frot') {
       const o = d.orig as { rot: number; startAng: number; x: number; z: number };
       const ang = rad2deg(Math.atan2(p[0] - o.x, p[1] - o.z));
       let rot = o.rot + (ang - o.startAng);
-      if (!e.shiftKey && st.snap.angle > 0) rot = snap(rot, st.snap.angle);
+      if (!held.free && !e.shiftKey && st.snap.angle > 0) rot = snap(rot, st.snap.angle);
       const normR = normDeg(rot);
       st.updateItems([d.id!], (it) => (it.rot = normR), false);
       setRotReadout({ x: o.x, z: o.z, rot: normR });
       return;
     }
     if (d.kind === 'furn') {
-      const o = d.orig as Map<string, { x: number; z: number; rot: number }>;
-      const keys = [...o.keys()];
-      if (keys.length === 1 && d.id && o.has(d.id)) {
-        const q0 = o.get(d.id)!;
-        const rawX = q0.x + (p[0] - d.start[0]);
-        const rawZ = q0.z + (p[1] - d.start[1]);
-        const item = v.items.find((i) => i.id === d.id);
-        const prod = item ? getProduct(item.productId, project) : null;
-        // on the floor or on furniture: follow the tops under it (desk, cabinet…) or drop back to the floor
-        const gravity = !!d.stack?.gravity && !e.altKey;
-        if (item && prod && gravity && d.stack!.stackable) {
-          const dims = effectiveItemDims(item, prod);
-          const hit = pickSupport(hostBodies(v.items, lookup, d.stack!.exclude), () => [rawX, rawZ], { prod, ...dims }, q0.rot, plan.ceiling);
-          if (hit) {
-            setGuides2d([]);
-            useScene.getState().set({ stackOn: hit.host.it.label || hit.host.prod.name });
-            st.updateItems(
-              [d.id],
-              (it) => {
-                it.x = hit.x;
-                it.z = hit.z;
-                it.y = hit.y;
-                it.rot = hit.rot;
-              },
-              false,
-            );
-            return;
-          }
-        }
-        if (useScene.getState().stackOn) useScene.getState().set({ stackOn: null });
-        if (item && prod && !e.altKey) {
-          const dims = effectiveItemDims(item, prod);
-          const others = v.items.filter((i) => i.id !== d.id && !i.hidden);
-          const sn = snapFloorItem(project, dims, rawX, rawZ, q0.rot, others, st.snap, { autoOrient: 'nearest90' });
-          setGuides2d(sn.guides);
-          st.updateItems(
-            [d.id],
-            (it) => {
-              it.x = sn.x;
-              it.z = sn.z;
-              it.rot = sn.rot;
-              if (gravity) it.y = 0;
-            },
-            false,
-          );
-          return;
-        }
-        setGuides2d([]);
-        const fx = e.altKey ? rawX : snap(rawX, st.snap.grid || 1);
-        const fz = e.altKey ? rawZ : snap(rawZ, st.snap.grid || 1);
-        st.updateItems(
-          [d.id],
-          (it) => {
-            it.x = fx;
-            it.z = fz;
-          },
-          false,
-        );
-        return;
-      }
-      setGuides2d([]);
-      const fx = snap(p[0] - d.start[0], e.altKey ? 0 : 1);
-      const fz = snap(p[1] - d.start[1], e.altKey ? 0 : 1);
-      st.updateItems(
-        keys,
-        (it) => {
-          const q = o.get(it.id);
-          if (!q) return;
-          it.x = q.x + fx;
-          it.z = q.z + fz;
-        },
-        false,
-      );
+      const move = d.move;
+      if (move) setGuides2d(translate(move, () => [
+        move.origin.x + p[0] - d.start[0], move.origin.z + p[1] - d.start[1],
+      ], e.shiftKey));
       return;
     }
     const dx = snap(p[0] - d.start[0], grid);
@@ -631,13 +588,13 @@ export function PlanEditor({
     if (d && d.pointerId === e.pointerId) {
       const isTap = !d.moved && Math.hypot(e.clientX - d.startScreen[0], e.clientY - d.startScreen[1]) < tapThreshold(d.pointerType);
       if (isTap && d.selectOnTap) {
-        useStore.getState().select(d.selectOnTap);
+        useStore.getState().select(d.selectOnTap, d.additive);
       } else if (isTap && d.deselectOnTap === 'furn') {
         useStore.getState().select([]);
       } else if (isTap && d.deselectOnTap === 'plan') {
         setSel(null);
       }
-      clearDrag();
+      clearDrag(false);
     }
   };
 
@@ -687,15 +644,13 @@ export function PlanEditor({
 
   useEffect(() => {
     const k = (e: KeyboardEvent) => {
-      if ((e.target as HTMLElement)?.closest('input,textarea,select')) return;
+      if (e.defaultPrevented || (e.target as HTMLElement)?.closest('input,textarea,select,[role="dialog"]')) return;
       if (e.key === 'Escape') {
         if (!editing) {
           // Stay in furniture mode when editing === false (fixes 2D drag breakage on Esc)
           setGuides2d([]);
           return;
         }
-        if (tool === 'wall') finishWall();
-        else if (tool === 'room') finishRoom();
         setDraft([]);
         setCalib([]);
         setTool('select');
@@ -734,6 +689,25 @@ export function PlanEditor({
   };
 
   const furniture = useMemo(() => (showFurn ? resolveItems(project, v) : []), [showFurn, project, v]);
+  const boundsOnScreen = () => {
+    const result: Projected = new Map();
+    svgRef.current?.querySelectorAll<SVGPolygonElement>('[data-k="furn"]').forEach((el) => {
+      result.set(el.dataset.id!, el.getBoundingClientRect());
+    });
+    return result;
+  };
+  useCanvasSelection(!editing ? svgRef.current : null, {
+    bounds: boundsOnScreen,
+    hits: (e) => {
+      const p = toPlan(e);
+      return furniture.filter((r) => pointInPoly(p, r.poly))
+        .sort((a, b) => Number(a.prod.model === 'rug') - Number(b.prod.model === 'rug') || b.y0 - a.y0 || furniture.indexOf(b) - furniture.indexOf(a))
+        .map((r) => r.it.id);
+    },
+  });
+  useLayoutEffect(() => {
+    if (!editing && selection.length) updateAnchor(boundsOnScreen());
+  }, [editing, selection, furniture, size, vb]);
   const issues = useMemo(() => (showCollisions ? computeIssues(project, v) : new Map<string, Issue[]>()), [showCollisions, project.plan, v, project.customProducts]);
   const selWall = sel?.kind === 'wall' ? plan.walls.find((w) => w.id === sel.id) : null;
   const selOpen = sel?.kind === 'opening' ? plan.openings.find((o) => o.id === sel.id) : null;
@@ -1174,6 +1148,9 @@ export function PlanEditor({
                     strokeDasharray={r.prod.mount === 'ceiling' || r.y0 > 120 ? `${4 * px} ${3 * px}` : undefined}
                     style={{ pointerEvents: tool === 'furn' ? 'auto' : 'none', cursor: tool === 'furn' && !r.it.locked ? 'grab' : undefined }}
                   />
+                  {r.it.locked && (
+                    <Lock x={c[0] - px * 6} y={c[1] - px * 24} width={12 * px} height={12 * px} color={P.furnText} pointerEvents="none" />
+                  )}
                   {(big || on) && (
                     <text
                       x={c[0]}

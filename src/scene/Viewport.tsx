@@ -1,3 +1,6 @@
+import { held, startTranslation, translate, type Translation } from './drag';
+import { Lock } from 'lucide-react';
+import { linkedIds, screenBounds, updateAnchor, useCanvasSelection, type Projected } from './selection';
 import { prefersReducedMotion } from '../lib/preferences';
 import { Html, Line, OrbitControls, OrthographicCamera, PerspectiveCamera } from '@react-three/drei';
 import { Canvas, ThreeEvent, useFrame, useThree } from '@react-three/fiber';
@@ -10,7 +13,7 @@ import { anthro } from '../lib/ergonomics';
 import { bboxOf, deg2rad, localToWorld, normDeg, pointInPoly, rad2deg, snap as snapTo } from '../lib/geometry';
 import { setLampGlow } from '../lib/materials';
 import { effectiveItemDims, snapFloorItem } from '../lib/snap';
-import { canStack, hostBodies, pickSupport, stackDragContext, type StackDrag } from '../lib/stack';
+import { canStack, hostBodies, pickSupport } from '../lib/stack';
 import { stagePalette } from '../lib/theme';
 import { dragThreshold, isTouchOnlyDevice, tapThreshold } from '../lib/touch';
 import { resolveParams } from '../models';
@@ -628,12 +631,15 @@ interface DragState {
   person: boolean;
   moved: boolean;
   startAngle: number;
-  /** how a single dragged piece may be put on top of other furniture */
-  stack: StackDrag | null;
+  move?: Translation | null;
+  duplicate?: boolean;
+  additive?: boolean;
+  finish?: (cancel?: boolean) => void;
 }
 
 interface PendingClick {
   ids: string[];
+  additive?: boolean;
   sx: number;
   sy: number;
   pointerId: number;
@@ -680,6 +686,53 @@ function findItemId(o: THREE.Object3D | null): string | null {
   return null;
 }
 
+function SelectionProjection({ project, version }: { project: Project; version: Version }) {
+  const { gl, scene } = useThree();
+  const get = useThree((s) => s.get);
+  const { setRay, ray } = useRaycastHelpers();
+  const view = useStore((s) => s.view);
+  const visible = view === '3d' || view === 'top';
+  const bounds = (ids?: string[]) => {
+    const rect = gl.domElement.getBoundingClientRect();
+    const result: Projected = new Map();
+    const { camera } = get();
+    camera.updateMatrixWorld();
+    const projectPoint = (x: number, y: number, z: number): Vec2 => {
+      const p = new THREE.Vector3(x * S, y * S, z * S).project(camera);
+      return [rect.left + (p.x + 1) * rect.width / 2, rect.top + (1 - p.y) * rect.height / 2];
+    };
+    const items = ids ? version.items.filter((i) => ids.includes(i.id)) : version.items;
+    for (const r of resolveItems(project, { ...version, items })) {
+      const points = r.poly.flatMap(([x,z]) => [projectPoint(x, r.y0, z), projectPoint(x, r.y1, z)]);
+      result.set(r.it.id, screenBounds(points));
+    }
+    if (ids && useStore.getState().show.people) for (const h of version.people) {
+      if (!ids.includes(h.id)) continue;
+      const height = project.profiles.find((p) => p.id === h.profileId)?.height ?? 170;
+      result.set(h.id, screenBounds([projectPoint(h.x, h.y, h.z), projectPoint(h.x, h.y + height, h.z)]));
+    }
+    return result;
+  };
+  useCanvasSelection(visible ? gl.domElement : null, {
+    bounds,
+    hits: (e) => {
+      setRay(e);
+      const ids = new Set<string>();
+      for (const hit of ray.intersectObjects(scene.children, true)) {
+        const id = findItemId(hit.object);
+        if (id) ids.add(id);
+        for (let node: THREE.Object3D | null = hit.object; node; node = node.parent) if (node.userData.personId) ids.add(node.userData.personId);
+      }
+      return [...ids];
+    },
+  });
+  useFrame(() => {
+    const { selection } = useStore.getState();
+    if (visible && selection.length && !useScene.getState().dragging) updateAnchor(bounds(selection));
+  });
+  return null;
+}
+
 function Interaction({ project }: { project: Project; version: Version }) {
   const { gl } = useThree();
   const controls = useThree((st) => st.controls) as unknown as { enabled: boolean } | null;
@@ -687,6 +740,7 @@ function Interaction({ project }: { project: Project; version: Version }) {
   controlsRef.current = controls;
   const { setRay, planeHit, objectsHit } = useRaycastHelpers();
   const drag = useRef<DragState | null>(null);
+  const view = useStore((s) => s.view);
   const pendingClick = useRef<PendingClick | null>(null);
   const activePointers = useRef(new Set<number>());
   const setScene = useScene((s) => s.set);
@@ -705,7 +759,7 @@ function Interaction({ project }: { project: Project; version: Version }) {
     const st = useStore.getState().snap;
     let y = py - dims.h / 2;
     if (st.grid > 0) y = snapTo(y, Math.max(st.grid, 5));
-    y = Math.max(0, Math.min(project.plan.ceiling - dims.h, y));
+    y = Math.max(0, Math.min(useStore.getState().project!.plan.ceiling - dims.h, y));
     return { x: px + n.x * (dims.d / 2 + 0.2), z: pz + n.z * (dims.d / 2 + 0.2), y, rot };
   };
 
@@ -726,16 +780,19 @@ function Interaction({ project }: { project: Project; version: Version }) {
     let rafId = 0;
     let latestEvent: PointerEvent | null = null;
 
-    const releaseDrag = () => {
+    const releaseDrag = (cancel = true) => {
       if (rafId) {
         cancelAnimationFrame(rafId);
         rafId = 0;
         latestEvent = null;
       }
       if (drag.current) {
+        const d = drag.current;
         drag.current = null;
+        d.finish?.(cancel);
+        if (el.hasPointerCapture(d.pointerId)) el.releasePointerCapture(d.pointerId);
         if (controlsRef.current) controlsRef.current.enabled = true;
-        setScene({ dragging: false, guides: [], rotating: null, stackOn: null });
+        setScene({ dragging: false, moveOrigin: null, guides: [], rotating: null, stackOn: null });
         el.style.cursor = '';
       }
     };
@@ -752,7 +809,7 @@ function Interaction({ project }: { project: Project; version: Version }) {
     const processMove = (e: PointerEvent) => {
       if (activePointers.current.size >= 2) return;
       const s = useStore.getState();
-      if (s.view === 'walk') return;
+      if (s.view === 'walk' || s.view === 'mood' || s.view === '2d') return;
       setRay(e);
 
       // placing ghost
@@ -770,8 +827,8 @@ function Interaction({ project }: { project: Project; version: Version }) {
             const sp = surfacePlace([]);
             if (sp) return setScene({ ghost: { x: sp.x, z: sp.z, y: sp.y, rot: useScene.getState().ghost?.rot ?? 0, valid: true }, guides: [], stackOn: itemName(s.project, sp.id) });
           }
-          // shelves, drawer units, boxes… land on a desk / cabinet top under the pointer (Alt: keep on the floor)
-          if (mount === 'floor' && !e.altKey && canStack(prod, dims.h)) {
+          // shelves, drawer units, boxes… land on a desk / cabinet top under the pointer (S: keep on the floor)
+          if (mount === 'floor' && !held.free && canStack(prod, dims.h)) {
             const g = useScene.getState();
             const hosts = hostBodies(activeVersion(s.project)!.items, (pid) => getProduct(pid, s.project));
             const hit = pickSupport(hosts, (top) => planeHit(top), { prod, ...dims }, g.ghost?.rot ?? 0, s.project.plan.ceiling, { faceHost: !g.ghostManualRot });
@@ -782,7 +839,7 @@ function Interaction({ project }: { project: Project; version: Version }) {
             const prevRot = useScene.getState().ghost?.rot ?? 0;
             const manual = useScene.getState().ghostManualRot;
             const others = activeVersion(s.project)!.items.filter((i) => !i.hidden);
-            const sn = e.altKey
+            const sn = held.free
               ? { x: p[0], z: p[1], rot: prevRot, guides: [] }
               : snapFloorItem(s.project, dims, p[0], p[1], prevRot, others, s.snap, { autoOrient: manual ? 'none' : 'faceRoom' });
             setScene({ ghost: { x: sn.x, z: sn.z, y: defaultElev(prod, s.project.plan.ceiling), rot: sn.rot, valid: true }, guides: sn.guides, stackOn: null });
@@ -809,151 +866,59 @@ function Interaction({ project }: { project: Project; version: Version }) {
       if (!d.moved) {
         if (Math.hypot(e.clientX - d.startScreen[0], e.clientY - d.startScreen[1]) < dragThreshold(d.pointerType)) return;
         d.moved = true;
-        s.checkpoint();
+        d.finish = s.beginEdit();
+        if (d.kind === 'move') {
+          const move = d.move = startTranslation(d.primary, !!d.duplicate);
+          if (!move) return releaseDrag();
+          d.primary = move.id;
+          d.ids = move.ids;
+        }
         setScene({ dragging: true });
         el.style.cursor = 'grabbing';
       }
 
-      const v = activeVersion(s.project)!;
+      const v = activeVersion(useStore.getState().project)!;
       if (d.kind === 'rotate') {
         const it0 = d.start.get(d.primary)!;
         const p = planeHit(it0.y);
         if (!p) return;
         const ang = rad2deg(Math.atan2(p[0] - it0.x, p[1] - it0.z));
         let rot = it0.rot + (ang - d.startAngle);
-        if (!e.shiftKey && s.snap.angle > 0) rot = snapTo(rot, s.snap.angle);
+        if (!held.free && !e.shiftKey && s.snap.angle > 0) rot = snapTo(rot, s.snap.angle);
         const norm = normDeg(rot);
         s.updateItems([d.primary], (it) => (it.rot = norm), false);
         setScene({ rotating: { id: d.primary, rot: norm, x: it0.x, y: it0.y, z: it0.z } });
         return;
       }
 
-      // move
-      const it0 = d.start.get(d.primary)!;
-      if (!d.person) {
-        const item = v.items.find((i) => i.id === d.primary);
-        const prod = item ? getProduct(item.productId, s.project) : null;
-        if (!item || !prod || !s.project) return;
-        const dims = effectiveItemDims(item, prod);
-
-        if (d.mount === 'wall' && d.ids.length === 1) {
-          const w = wallPlace(dims);
+      const move = d.move!;
+      const item = v.items.find((i) => i.id === d.primary);
+      const prod = item ? getProduct(item.productId, s.project) : null;
+      if (item && prod && d.ids.length === 1 && !held.free && !e.shiftKey) {
+        if (d.mount === 'wall') {
+          const w = wallPlace(effectiveItemDims(item, prod));
           if (w) {
-            s.updateItems(
-              [d.primary],
-              (it) => {
-                it.x = w.x;
-                it.z = w.z;
-                it.y = w.y;
-                it.rot = w.rot;
-              },
-              false,
-            );
+            s.updateItems(d.ids, (it) => Object.assign(it, w), false);
             return;
           }
         }
-        if (d.mount === 'surface' && d.ids.length === 1) {
-          const sp = surfacePlace([...d.ids, ...(d.stack?.riders ?? [])]);
+        if (d.mount === 'surface') {
+          const sp = surfacePlace([...d.ids, ...(move.stack?.riders ?? [])]);
           setScene({ stackOn: itemName(s.project, sp?.id) });
-          const p =
-            sp ??
-            (() => {
-              const q = planeHit(0);
-              return q ? { x: q[0], z: q[1], y: 0 } : null;
-            })();
-          if (p) {
-            s.updateItems(
-              [d.primary],
-              (it) => {
-                it.x = snapTo(p.x, s.snap.grid || 0);
-                it.z = snapTo(p.z, s.snap.grid || 0);
-                it.y = p.y;
-              },
-              false,
-            );
-          }
+          const floor = planeHit(0);
+          const p = sp ?? (floor ? { x: floor[0], z: floor[1], y: 0 } : null);
+          if (p) s.updateItems(d.ids, (it) => {
+            it.x = snapTo(p.x, s.snap.grid);
+            it.z = snapTo(p.z, s.snap.grid);
+            it.y = p.y;
+          }, false);
           return;
         }
-
-        // A piece standing on the floor or on furniture follows the tops under it: onto a desk,
-        // cabinet or washer when it fits there, back down to the floor otherwise. Alt keeps its height.
-        const gravity = d.mount === 'floor' && !!d.stack?.gravity && d.ids.length === 1 && !e.altKey;
-        if (gravity && d.stack!.stackable) {
-          const hosts = hostBodies(v.items, (pid) => getProduct(pid, s.project), d.stack!.exclude);
-          const at = (top: number): Vec2 | null => {
-            const q = planeHit(top);
-            return q ? [q[0] + d.offset[0], q[1] + d.offset[1]] : null;
-          };
-          const hit = pickSupport(hosts, at, { prod, ...dims }, it0.rot, s.project.plan.ceiling);
-          if (hit) {
-            setScene({ guides: [], stackOn: hit.host.it.label || hit.host.prod.name });
-            s.updateItems(
-              [d.primary],
-              (it) => {
-                it.x = hit.x;
-                it.z = hit.z;
-                it.y = hit.y;
-                it.rot = hit.rot;
-              },
-              false,
-            );
-            return;
-          }
-        }
-        if (useScene.getState().stackOn) setScene({ stackOn: null });
-
-        // Raycast at the item's actual height so lifted/ceiling items have zero parallax jump
-        const planeY = gravity ? 0 : d.mount === 'ceiling' || item.y > 1 ? item.y : 0;
-        const p = planeHit(planeY);
-        if (!p) return;
-        let nx = p[0] + d.offset[0];
-        let nz = p[1] + d.offset[1];
-        let nextRot = item.rot;
-        let guides: ReturnType<typeof snapFloorItem>['guides'] = [];
-
-        if (d.ids.length === 1 && !e.altKey) {
-          const others = v.items.filter((i) => i.id !== d.primary && !i.hidden);
-          const sn = snapFloorItem(s.project, dims, nx, nz, it0.rot, others, s.snap, { autoOrient: 'nearest90' });
-          nx = sn.x;
-          nz = sn.z;
-          nextRot = sn.rot;
-          guides = sn.guides;
-        } else if (s.snap.grid > 0 && !e.altKey) {
-          nx = snapTo(nx, s.snap.grid);
-          nz = snapTo(nz, s.snap.grid);
-        }
-
-        const dx = nx - it0.x;
-        const dz = nz - it0.z;
-        setScene({ guides });
-        s.updateItems(
-          d.ids,
-          (it) => {
-            const st0 = d.start.get(it.id);
-            if (!st0) return;
-            it.x = st0.x + dx;
-            it.z = st0.z + dz;
-            if (d.ids.length === 1 && it.id === d.primary) {
-              it.rot = nextRot;
-              if (gravity) it.y = 0;
-            }
-          },
-          false,
-        );
-      } else {
-        const p = planeHit(0);
-        if (!p) return;
-        const nx = snapTo(p[0] + d.offset[0], s.snap.grid || 0);
-        const nz = snapTo(p[1] + d.offset[1], s.snap.grid || 0);
-        s.updateItems(
-          [d.primary],
-          (h) => {
-            h.x = nx;
-            h.z = nz;
-          },
-          false,
-        );
       }
+      translate(move, (y) => {
+        const p = planeHit(y);
+        return p ? [p[0] + d.offset[0], p[1] + d.offset[1]] : null;
+      }, e.shiftKey, d.mount === 'floor');
     };
 
     const onMove = (e: PointerEvent) => {
@@ -979,13 +944,15 @@ function Interaction({ project }: { project: Project; version: Version }) {
       if (pc && pc.pointerId === e.pointerId) {
         pendingClick.current = null;
         if (Math.hypot(e.clientX - pc.sx, e.clientY - pc.sy) < tapThreshold(pc.pointerType)) {
-          useStore.getState().select(pc.ids);
+          useStore.getState().select(pc.ids, pc.additive);
         }
       }
 
       const d = drag.current;
       if (d && d.pointerId === e.pointerId) {
-        releaseDrag();
+        // Flush the last queued move even when pointerup beats requestAnimationFrame.
+        if (latestEvent && latestEvent.pointerId === d.pointerId) processMove(latestEvent);
+        if (!d.moved && d.kind === 'move') useStore.getState().select(d.additive ? [d.primary] : linkedIds(d.primary), d.additive);
         if (d.person && d.moved) {
           // snap a sitting / lying person onto a seat or bed under them
           const s = useStore.getState();
@@ -1015,6 +982,7 @@ function Interaction({ project }: { project: Project; version: Version }) {
             }
           }
         }
+        releaseDrag(false);
       }
     };
 
@@ -1024,25 +992,39 @@ function Interaction({ project }: { project: Project; version: Version }) {
       if (drag.current?.pointerId === e.pointerId) releaseDrag();
     };
 
+    const stop = () => {
+      pendingClick.current = null;
+      activePointers.current.clear();
+      releaseDrag();
+    };
+    const escape = (e: KeyboardEvent) => {
+      if (e.key !== 'Escape' || (!drag.current && !pendingClick.current)) return;
+      e.preventDefault();
+      e.stopPropagation();
+      stop();
+    };
+    window.addEventListener('keydown', escape, true);
+    window.addEventListener('blur', stop);
     el.addEventListener('pointerdown', onCanvasDown, true);
     el.addEventListener('pointermove', onMove);
     window.addEventListener('pointerup', onUp);
     window.addEventListener('pointercancel', onCancel);
     return () => {
-      activePointers.current.clear();
-      releaseDrag();
+      stop();
+      window.removeEventListener('keydown', escape, true);
+      window.removeEventListener('blur', stop);
       el.removeEventListener('pointerdown', onCanvasDown, true);
       el.removeEventListener('pointermove', onMove);
       window.removeEventListener('pointerup', onUp);
       window.removeEventListener('pointercancel', onCancel);
     };
-  }, [gl, project]);
+  }, [gl, project.id, project.activeVersionId, view]);
 
   // start drag / click selection (called by items)
   useEffect(() => {
-    interactionApi.queueSelect = (ids, sx, sy, pointerId, pointerType) => {
+    interactionApi.queueSelect = (ids, sx, sy, pointerId, pointerType, additive) => {
       if (activePointers.current.size >= 2) return;
-      pendingClick.current = { ids, sx, sy, pointerId, pointerType };
+      pendingClick.current = { ids, sx, sy, pointerId, pointerType, additive };
     };
     interactionApi.startMove = (e, id, isPerson) => {
       if (activePointers.current.size >= 2) return;
@@ -1072,7 +1054,6 @@ function Interaction({ project }: { project: Project; version: Version }) {
       const mount = item && prod && s.project ? effectiveMount(item, prod, s.project.plan.ceiling) : 'floor';
       const planeY = mount === 'ceiling' || prim.y > 1 ? prim.y : 0;
       const hp = planeHit(planeY) ?? [prim.x, prim.z];
-      const stack = item && s.project && movable.length === 1 && (mount === 'floor' || mount === 'surface') ? stackDragContext(v.items, movable, id, (pid) => getProduct(pid, s.project)) : null;
       drag.current = {
         kind: 'move',
         pointerId: native.pointerId,
@@ -1087,9 +1068,11 @@ function Interaction({ project }: { project: Project; version: Version }) {
         person: isPerson,
         moved: false,
         startAngle: 0,
-        stack,
+        duplicate: native.altKey,
+        additive: native.shiftKey,
       };
       if (controlsRef.current) controlsRef.current.enabled = false;
+      if (gl.domElement.hasPointerCapture(native.pointerId) || native.buttons) gl.domElement.setPointerCapture(native.pointerId);
     };
     interactionApi.startRotate = (e, id) => {
       if (activePointers.current.size >= 2) return;
@@ -1115,16 +1098,16 @@ function Interaction({ project }: { project: Project; version: Version }) {
         person: false,
         moved: false,
         startAngle: rad2deg(Math.atan2(p[0] - it.x, p[1] - it.z)),
-        stack: null,
       };
       if (controlsRef.current) controlsRef.current.enabled = false;
+      if (gl.domElement.hasPointerCapture(native.pointerId) || native.buttons) gl.domElement.setPointerCapture(native.pointerId);
     };
   }, [project]);
 
   // click on empty space / placing
   const onBgDown = (e: ThreeEvent<PointerEvent>) => {
     const s = useStore.getState();
-    if (e.button !== 0 || s.view === 'walk' || activePointers.current.size >= 2) return;
+    if (held.pan || e.button !== 0 || s.view === 'walk' || activePointers.current.size >= 2) return;
     if (s.placing) {
       e.stopPropagation();
       const g = useScene.getState().ghost;
@@ -1165,7 +1148,7 @@ function Interaction({ project }: { project: Project; version: Version }) {
 }
 
 export const interactionApi: {
-  queueSelect: (ids: string[], sx: number, sy: number, pointerId: number, pointerType: string) => void;
+  queueSelect: (ids: string[], sx: number, sy: number, pointerId: number, pointerType: string, additive?: boolean) => void;
   startMove: (e: ThreeEvent<PointerEvent>, id: string, isPerson: boolean) => void;
   startRotate: (e: ThreeEvent<PointerEvent>, id: string) => void;
   bgDown: (e: ThreeEvent<PointerEvent>) => void;
@@ -1181,7 +1164,6 @@ const ItemNode = memo(function ItemNode({
   warn,
   walk,
   busy,
-  allItems,
 }: {
   it: PlacedItem;
   prod: Product;
@@ -1191,7 +1173,6 @@ const ItemNode = memo(function ItemNode({
   warn: boolean;
   walk: boolean;
   busy: boolean;
-  allItems: PlacedItem[];
 }) {
   const { gl } = useThree();
   const dims = effectiveItemDims(it, prod);
@@ -1217,22 +1198,20 @@ const ItemNode = memo(function ItemNode({
         e.stopPropagation();
         const s = useStore.getState();
         const native = e.nativeEvent as PointerEvent;
-        const groupIds = it.groupId && !native.shiftKey ? allItems.filter((i) => i.groupId === it.groupId).map((i) => i.id) : [it.id];
-        if (native.shiftKey) {
-          s.select([it.id], true);
-          return;
-        }
-        // 2-step interaction: unselected items select on click & let drags orbit camera; already-selected items drag immediately
-        if (s.selection.includes(it.id)) {
-          if (!it.locked) interactionApi.startMove(e, it.id, false);
-        } else {
-          interactionApi.queueSelect(groupIds, native.clientX, native.clientY, native.pointerId, native.pointerType);
-        }
+        if (held.pan) return;
+        if (it.locked || (native.pointerType === 'touch' && !s.selection.includes(it.id))) {
+          interactionApi.queueSelect(native.shiftKey ? [it.id] : linkedIds(it.id), native.clientX, native.clientY, native.pointerId, native.pointerType, native.shiftKey);
+        } else interactionApi.startMove(e, it.id, false);
       }}
     >
       <group scale={[it.mirror ? -1 : 1, 1, 1]}>
         <ItemModel item={it} prod={prod} imageRef={imageRef} />
       </group>
+      {it.locked && !walk && (
+        <Html position={[0, dims.h + 8, 0]} center style={{ pointerEvents: 'none' }} zIndexRange={[10, 0]}>
+          <div className="locked-badge" aria-label="고정됨"><Lock size={12} /></div>
+        </Html>
+      )}
       <OutlineBox w={dims.w} d={dims.d} h={dims.h}
         color={sel ? (it.locked ? '#8a847c' : '#2f6fed') : hover ? '#7099d1' : bad ? '#e5484d' : '#f08c00'}
         opacity={walk ? 0 : sel ? 1 : hover ? 0.7 : bad || warn ? 0.9 : 0} />
@@ -1269,7 +1248,6 @@ function Items({ project, version, issues }: { project: Project; version: Versio
             warn={warn}
             walk={walk}
             busy={busy}
-            allItems={version.items}
           />
         );
       })}
@@ -1299,20 +1277,15 @@ function PersonNode({ h, project, selected, busy, walk }: { h: PlacedPerson; pro
     <group
       position={[h.x, yOff, h.z]}
       rotation={[0, deg2rad(h.rot), 0]}
+      userData={{ personId: h.id }}
       onPointerDown={(e) => {
         if (walk || busy || e.button !== 0) return;
         e.stopPropagation();
         const s = useStore.getState();
         const native = e.nativeEvent as PointerEvent;
-        if (native.shiftKey) {
-          s.select([h.id], true);
-          return;
-        }
-        if (s.selection.includes(h.id)) {
-          interactionApi.startMove(e, h.id, true);
-        } else {
-          interactionApi.queueSelect([h.id], native.clientX, native.clientY, native.pointerId, native.pointerType);
-        }
+        if (held.pan) return;
+        if (native.pointerType !== 'touch' || s.selection.includes(h.id)) interactionApi.startMove(e, h.id, true);
+        else interactionApi.queueSelect([h.id], native.clientX, native.clientY, native.pointerId, native.pointerType, native.shiftKey);
       }}
     >
       <primitive object={obj} />
@@ -1667,7 +1640,6 @@ function CameraRig({ project, version }: { project: Project; version: Version })
     const b = planBounds(project);
     const cx = ((b.minX + b.maxX) / 2) * S;
     const cz = ((b.minY + b.maxY) / 2) * S;
-    const span = Math.max(b.maxX - b.minX, b.maxY - b.minY) * S;
     const plan = project.plan;
     const openingFrame = (pred: (o: (typeof plan.openings)[number]) => boolean) => {
       const o = plan.openings.find(pred);
@@ -1895,7 +1867,7 @@ export function Viewport() {
           const s = useStore.getState();
           const d = downRef.current;
           const moved = Math.hypot(e.clientX - d.x, e.clientY - d.y) > tapThreshold(d.pointerType);
-          if (e.button === 0 && !moved && !d.hadMulti && s.view !== 'walk' && !s.placing && !s.placingPerson && !s.measure && !useScene.getState().dragging) s.select([]);
+          if (e.button === 0 && !e.shiftKey && !moved && !d.hadMulti && s.view !== 'walk' && !s.placing && !s.placingPerson && !s.measure && !useScene.getState().dragging) s.select([]);
         }}
         onContextMenu={(e) => e.preventDefault()}
       >
@@ -1907,6 +1879,7 @@ export function Viewport() {
           <group scale={S}>
             <Room3D plan={project.plan} finishes={version.finishes} wallMode={show.walls} view={view} showCeiling={show.ceiling} />
             <Interaction project={project} version={version} />
+            <SelectionProjection project={project} version={version} />
             <Items project={project} version={version} issues={issues} />
             {show.people && view !== 'walk' && <People project={project} version={version} />}
             <SelectionOverlay project={project} version={version} />

@@ -48,7 +48,6 @@ export function LayoutListPanel({ onFocusDone }: { onFocusDone?: () => void } = 
   const select = useStore((s) => s.select);
   const updateItems = useStore((s) => s.updateItems);
   const mutate = useStore((s) => s.mutate);
-  const mutateVersion = useStore((s) => s.mutateVersion);
   const totals = useLayoutTotals();
   const issues = useMemo(() => computeIssues(project, v), [project.plan, v, project.customProducts]);
   const badIssueCount = useMemo(() => {
@@ -109,11 +108,14 @@ export function LayoutListPanel({ onFocusDone }: { onFocusDone?: () => void } = 
           {iss && iss.length > 0 && <div className={'placed-warn lvl-' + lvl}>{iss.map((x) => x.msg).join(' · ')}</div>}
         </div>
         <div className="placed-actions" onClick={(e) => e.stopPropagation()}>
-          <button className="icon-xs" data-tip={it.hidden ? '보이기' : '숨기기'} aria-label={it.hidden ? '보이기' : '숨기기'} onClick={() => updateItems([it.id], (x) => (x.hidden = !x.hidden))}>
+          <button className="icon-xs" data-tip={it.hidden ? '보이기' : '숨기기'} aria-label={it.hidden ? '보이기' : '숨기기'} onClick={() => {
+            updateItems([it.id], (x) => (x.hidden = !x.hidden));
+            if (!it.hidden) select(selection.filter((id) => id !== it.id));
+          }}>
             {it.hidden ? <EyeOff size={12} /> : <Eye size={12} />}
           </button>
           {!it.locked && (
-            <button className="icon-xs danger" data-tip="삭제" aria-label="삭제" onClick={() => mutateVersion((vv) => (vv.items = vv.items.filter((x) => x.id !== it.id)))}>
+            <button className="icon-xs danger" data-tip="삭제" aria-label="삭제" onClick={() => useStore.getState().removeItems([it.id])}>
               <Trash2 size={12} />
             </button>
           )}

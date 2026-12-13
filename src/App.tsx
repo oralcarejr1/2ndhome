@@ -1,6 +1,7 @@
+import { held } from './scene/drag';
 import { EditRange } from './ui/Numeric';
 import { Presence, Tooltips, useDismiss as useOutsideClose, usePanelLayout } from './ui/Chrome';
-import { Ellipsis, EyeOff, Focus, Maximize, MousePointer2, Wallet, RotateCcw, Scan, Settings2, Bookmark, Navigation } from 'lucide-react';
+import { Ellipsis, Focus, Maximize, MousePointer2, Wallet, RotateCcw, Navigation } from 'lucide-react';
 import {
   Box,
   BrickWall,
@@ -8,18 +9,14 @@ import {
   Check,
   ChevronDown,
   Columns2,
-  Copy,
   Crosshair,
   Eye,
-  FlipHorizontal,
   Footprints,
   HelpCircle,
   Layers,
   LayoutGrid,
-  Lock,
   Minus,
   Moon,
-  Move,
   Palette,
   PanelLeftClose,
   PanelLeftOpen,
@@ -27,33 +24,26 @@ import {
   PanelRightOpen,
   Plus,
   Redo2,
-  RefreshCw,
-  RotateCw,
   Ruler,
   SlidersHorizontal,
   Sofa,
   Sun,
-  Sunrise,
-  Sunset,
-  Trash2,
   Undo2,
-  Unlock,
   User,
-  UserCheck,
   X,
 } from 'lucide-react';
-import { useEffect, useMemo, useRef, useState, type RefObject } from 'react';
-import { PRODUCTS } from './catalog/products';
+import { useEffect, useMemo, useRef, useState } from 'react';
+import { SelectionTools } from './ui/SelectionTools';
+import { focusSelection } from './scene/selection';
 import { anthro, ideals } from './lib/ergonomics';
-import { fmtWon, itemAxes, normDeg, polyArea } from './lib/geometry';
+import { fmtWon, normDeg } from './lib/geometry';
 import { isTouchOnlyDevice, type SheetDetent } from './lib/touch';
-import { resolveMats } from './models';
 import { requestCamera, useScene } from './scene/sceneState';
 import { Viewport } from './scene/Viewport';
 import { ViewportBoundary } from './scene/ViewportBoundary';
 import { activeVersion, getProduct, syncText, useStore } from './store/store';
-import type { PlacedItem, Pose, Product } from './types';
-import { mainAvatar, testWithHuman, updateAvatar } from './ui/actions';
+import type { Product } from './types';
+import { mainAvatar, updateAvatar } from './ui/actions';
 import { CatalogPanel } from './ui/CatalogPanel';
 import { dataUrlToBlob, download, Modal } from './ui/common';
 import { useLayoutTotals } from './ui/ergo';
@@ -116,6 +106,7 @@ function Studio() {
   const placingPerson = useStore((s) => s.placingPerson);
   const measure = useStore((s) => s.measure);
   const toast = useStore((s) => s.toast);
+  const canUndoDelete = useStore((s) => !!s.toast?.undo && s.past[s.past.length - 1] === s.toast.undo);
   const isMobile = useIsMobile();
   const layout = usePanelLayout(isMobile);
   const focusMode = useStore((s) => s.focusMode);
@@ -142,7 +133,7 @@ function Studio() {
   useEffect(() => {
     if (!toast) return;
     setToastOn(true);
-    const t = setTimeout(() => setToastOn(false), 2600);
+    const t = setTimeout(() => { setToastOn(false); useStore.setState({ toast: null }); }, toast.undo ? 5500 : 2600);
     return () => clearTimeout(t);
   }, [toast]);
 
@@ -330,22 +321,28 @@ function Studio() {
           </aside>
         )}
 
-        {(view === '3d' || view === 'top') && <ViewportHud isMobile={isMobile} />}
-        <Presence>{showSelectionBar && (
-          <SelectionBar
+        {(view === '3d' || view === 'top') && <ViewportHud />}
+        <SelectionTools visible={showSelectionBar}
             inspectorOpen={isMobile ? mtab === 'right' : rightOpen && !splitMood}
             onToggleInspector={openInspector}
             nudgeOpen={nudgeOpen}
             onToggleNudge={() => setNudgeOpen((x) => !x)}
-          />
-        )}</Presence>
+        />
         {showSelectionBar && nudgeOpen && <NudgePad onClose={() => setNudgeOpen(false)} />}
         {(view === '3d' || view === 'top') && <CameraBar isMobile={isMobile} />}
         {view === 'walk' && (isMobile || touchOnly) && <WalkJoystick />}
         {view === 'walk' && <PovHud isMobile={isMobile || touchOnly} />}
         <PlaceHint isMobile={isMobile || touchOnly} />
         <HeatLegend />
-        {toastOn && toast && <div className={'studio-toast' + (showSelectionBar ? ' raised' : '')}>{toast.msg}</div>}
+        <Presence>{toastOn && toast && (
+          <div className="studio-toast raised" role="status">
+            {toast.msg}
+            {canUndoDelete && <button onClick={() => {
+              const s = useStore.getState();
+              if (s.past[s.past.length - 1] === toast.undo) s.undo();
+            }}>실행 취소</button>}
+          </div>
+        )}</Presence>
       </main>
 
       {isMobile && view !== 'mood' && (
@@ -505,7 +502,7 @@ function LayerSettings() {
   );
 }
 
-function ViewportHud({ isMobile }: { isMobile: boolean }) {
+function ViewportHud() {
   const project = useStore((s) => s.project)!;
   const show = useStore((s) => s.show);
   const measure = useStore((s) => s.measure);
@@ -576,237 +573,6 @@ function ViewportHud({ isMobile }: { isMobile: boolean }) {
   );
 }
 
-// ------------------------------------------------------------------ contextual selection action bar
-function swapPosition(it: PlacedItem, from: Product, to: Product) {
-  const oldD = (it.dims ?? from.dims).d;
-  const { uz } = itemAxes(it.rot);
-  const back: [number, number] = [it.x - (uz[0] * oldD) / 2, it.z - (uz[1] * oldD) / 2];
-  return { x: back[0] + (uz[0] * to.dims.d) / 2, z: back[1] + (uz[1] * to.dims.d) / 2 };
-}
-
-function SelectionBar({
-  inspectorOpen,
-  onToggleInspector,
-  nudgeOpen,
-  onToggleNudge,
-}: {
-  inspectorOpen: boolean;
-  onToggleInspector: () => void;
-  nudgeOpen: boolean;
-  onToggleNudge: () => void;
-}) {
-  const project = useStore((s) => s.project)!;
-  const selection = useStore((s) => s.selection);
-  const updateItems = useStore((s) => s.updateItems);
-  const duplicateSelected = useStore((s) => s.duplicateSelected);
-  const removeSelected = useStore((s) => s.removeSelected);
-  const notify = useStore((s) => s.notify);
-  const v = activeVersion(project)!;
-  const items = v.items.filter((i) => selection.includes(i.id));
-  const people = v.people.filter((h) => selection.includes(h.id));
-  const [swapOpen, setSwapOpen] = useState(false);
-  const barRef = useRef<HTMLDivElement>(null);
-  useOutsideClose(swapOpen, barRef, () => setSwapOpen(false));
-
-  useEffect(() => {
-    setSwapOpen(false);
-  }, [selection]);
-
-  useEffect(() => {
-    if (nudgeOpen) setSwapOpen(false);
-  }, [nudgeOpen]);
-
-  // Single person avatar selected
-  if (people.length === 1 && !items.length) {
-    const h = people[0];
-    const prof = project.profiles.find((p) => p.id === h.profileId) ?? project.profiles[0];
-    const setH = (pose: Pose) =>
-      updateItems([h.id], (x) => Object.assign(x as unknown as typeof h, { pose, y: pose === 'sit' ? h.y || 45 : pose === 'lie' ? h.y || 42 : 0 }));
-    return (
-      <div className="selection-bar" ref={barRef}>
-        <div className="selection-bar-scroll">
-          <span className="sel-bar-name">
-            {prof?.name} <em className="mono">{prof?.height}cm</em>
-          </span>
-          <span className="pill-sep" />
-          {(
-            [
-              ['stand', '서기'],
-              ['sit', '앉기'],
-              ['lie', '눕기'],
-            ] as [Pose, string][]
-          ).map(([pose, label]) => (
-            <button key={pose} className={'sel-bar-btn' + (h.pose === pose ? ' on' : '')} onClick={() => setH(pose)}>
-              {label}
-            </button>
-          ))}
-          <button className={'sel-bar-btn' + (nudgeOpen ? ' on' : '')} onClick={onToggleNudge} aria-label="미세 이동 · 회전 패드">
-            <Move size={14} /> <span>미세</span>
-          </button>
-          <span className="pill-sep" />
-          <button className={'sel-bar-btn' + (inspectorOpen ? ' on' : '')} onClick={onToggleInspector} data-tip="속성 패널 열기/닫기" aria-label="속성 패널">
-            <SlidersHorizontal size={14} />
-          </button>
-          <button className="sel-bar-btn danger" onClick={removeSelected} data-tip="아바타 삭제" aria-label="아바타 삭제">
-            <Trash2 size={14} />
-          </button>
-        </div>
-      </div>
-    );
-  }
-
-  // Multiple furniture items selected
-  if (items.length > 1) {
-    const allLocked = items.every((i) => i.locked);
-    return (
-      <div className="selection-bar" ref={barRef}>
-        <div className="selection-bar-scroll">
-          <span className="sel-bar-name mono">{items.length}개 선택</span>
-          <span className="pill-sep" />
-          {!allLocked && (
-            <button className={'sel-bar-btn' + (nudgeOpen ? ' on' : '')} onClick={onToggleNudge} aria-label="미세 이동 · 회전 패드">
-              <Move size={14} /> <span>미세</span>
-            </button>
-          )}
-          <button className="sel-bar-btn" onClick={duplicateSelected} data-tip="복제 (Cmd+D)" aria-label="복제">
-            <Copy size={14} /> <span>복제</span>
-          </button>
-          <button className="sel-bar-btn" onClick={() => updateItems(selection, (x) => (x.locked = !allLocked))} data-tip="고정 전환" aria-label="고정 전환">
-            {allLocked ? <Unlock size={14} /> : <Lock size={14} />} <span>{allLocked ? '고정 해제' : '고정'}</span>
-          </button>
-          <button className={'sel-bar-btn' + (inspectorOpen ? ' on' : '')} onClick={onToggleInspector} data-tip="속성 · 정렬 패널 열기/닫기" aria-label="속성 패널">
-            <SlidersHorizontal size={14} /> <span>속성</span>
-          </button>
-          <button className="sel-bar-btn danger" onClick={removeSelected} data-tip="삭제" aria-label="삭제">
-            <Trash2 size={14} />
-          </button>
-        </div>
-      </div>
-    );
-  }
-
-  // Single furniture item selected
-  if (items.length !== 1) return null;
-  const it = items[0];
-  const prod = getProduct(it.productId, project);
-  if (!prod) return null;
-
-  const all = [...project.customProducts, ...PRODUCTS];
-  const candidates = prod.builtin
-    ? []
-    : all
-        .filter((p) => p.category === prod.category && p.id !== prod.id)
-        .sort((a, b) => (project.shortlist.includes(b.id) ? 1 : 0) - (project.shortlist.includes(a.id) ? 1 : 0))
-        .slice(0, 12);
-
-  const doSwap = (to: Product) => {
-    const pos = swapPosition(it, prod, to);
-    updateItems([it.id], (x) => {
-      const prevId = x.productId;
-      x.productId = to.id;
-      x.label = undefined;
-      x.x = pos.x;
-      x.z = pos.z;
-      x.dims = undefined;
-      x.params = undefined;
-      x.mats = undefined;
-      const set = new Set([...(x.alts ?? []), prevId]);
-      set.delete(to.id);
-      x.alts = [...set];
-    });
-    setSwapOpen(false);
-    notify(`'${to.name}'로 교체했어요`);
-  };
-
-  return (
-    <div className="selection-bar" ref={barRef}>
-      <div className="selection-bar-scroll">
-        <span className="sel-bar-name" title={it.label || prod.name}>
-          {it.label || prod.name}
-        </span>
-        <span className="pill-sep" />
-        <button
-          className={'sel-bar-btn' + (nudgeOpen ? ' on' : '')}
-          disabled={it.locked}
-          onClick={onToggleNudge}
-          data-tip="미세 이동 · 회전 · 높이 패드"
-          aria-label="미세 이동 패드"
-          aria-pressed={nudgeOpen}
-        >
-          <Move size={14} /> <span>미세</span>
-        </button>
-        <button
-          className="sel-bar-btn"
-          disabled={it.locked}
-          onClick={() => updateItems([it.id], (x) => (x.rot = normDeg(x.rot - 90)))}
-          data-tip="90° 회전 (R)"
-          aria-label="90도 회전"
-        >
-          <RotateCw size={14} /> <span>90°</span>
-        </button>
-        <button
-          className={'sel-bar-btn' + (it.mirror ? ' on' : '')}
-          disabled={it.locked}
-          onClick={() => updateItems([it.id], (x) => (x.mirror = !x.mirror))}
-          data-tip="좌우 반전"
-          aria-label="좌우 반전"
-        >
-          <FlipHorizontal size={14} />
-        </button>
-        {candidates.length > 0 && (
-          <button
-            className={'sel-bar-btn' + (swapOpen ? ' on' : '')}
-            onClick={() => {
-              if (!swapOpen && nudgeOpen) onToggleNudge();
-              setSwapOpen((x) => !x);
-            }}
-            data-tip="이 자리에 다른 판매 후보 교체"
-            aria-label="후보 교체"
-          >
-            <RefreshCw size={14} /> <span>교체</span>
-          </button>
-        )}
-        <button className="sel-bar-btn" onClick={() => testWithHuman(it, prod)} data-tip="사람 아바타로 사용 공간 확인" aria-label="사람 체크">
-          <UserCheck size={14} /> <span>사람</span>
-        </button>
-        <span className="pill-sep" />
-        <button className={'sel-bar-btn' + (inspectorOpen ? ' on' : '')} onClick={onToggleInspector} data-tip="속성 패널 열기/닫기" aria-label="속성 패널">
-          <SlidersHorizontal size={14} />
-        </button>
-        <button className="sel-bar-btn" onClick={duplicateSelected} data-tip="복제 (Cmd+D)" aria-label="복제">
-          <Copy size={14} />
-        </button>
-        <button className={'sel-bar-btn' + (it.locked ? ' on' : '')} onClick={() => updateItems([it.id], (x) => (x.locked = !x.locked))} data-tip={it.locked ? '고정 풀기 (L)' : '고정 (L)'} aria-label="고정 전환">
-          {it.locked ? <Unlock size={14} /> : <Lock size={14} />}
-        </button>
-        <button className="sel-bar-btn danger" disabled={it.locked} onClick={removeSelected} data-tip="삭제 (Delete)" aria-label="삭제">
-          <Trash2 size={14} />
-        </button>
-      </div>
-
-      {swapOpen && (
-        <div className="hud-popover swap-popover">
-          <div className="popover-head">이 자리 후보 교체 · 뒷면 위치 유지</div>
-          <div className="popover-list">
-            {candidates.map((cand) => (
-              <button key={cand.id} className="popover-item swap-pop-item" onClick={() => doSwap(cand)}>
-                <span className="color-dot" style={{ background: Object.values(resolveMats(cand))[0]?.color }} />
-                <div className="swap-pop-info">
-                  <div className="swap-pop-name">{cand.name}</div>
-                  <div className="swap-pop-sub mono">
-                    {cand.brand} · {cand.dims.w}×{cand.dims.d}
-                    {cand.price ? ` · ${fmtWon(cand.price)}` : ''}
-                  </div>
-                </div>
-              </button>
-            ))}
-          </div>
-        </div>
-      )}
-    </div>
-  );
-}
-
 // ------------------------------------------------------------------ compact bottom-right camera bar
 function CameraBar({ isMobile }: { isMobile: boolean }) {
   const view = useStore((s) => s.view);
@@ -857,7 +623,7 @@ function PlaceHint({ isMobile }: { isMobile: boolean }) {
     return (
       <div className="place-hint">
         <Crosshair size={13} />
-        <span>{isMobile ? `${stackOn} 위에 올림` : `${stackOn} 위에 올림 · Alt 누른 채 끌면 높이 그대로`}</span>
+        <span>{isMobile ? `${stackOn} 위에 올림` : `${stackOn} 위에 올림 · S로 높이 유지`}</span>
       </div>
     );
   }
@@ -870,7 +636,7 @@ function PlaceHint({ isMobile }: { isMobile: boolean }) {
           (isMobile
             ? `${name} — 놓을 곳을 탭하세요`
             : stackOn
-              ? `${name} — ${stackOn} 위에 놓기 · 클릭 · Alt 바닥에 놓기 · R 회전`
+              ? `${name} — ${stackOn} 위에 놓기 · 클릭 · S 바닥에 놓기 · R 회전`
               : `${name} — 놓을 곳 클릭 · R 회전 · Shift+클릭 연속 배치`)}
         {placingPerson && (isMobile ? '사람을 세울 곳을 탭하세요' : '사람을 세울 곳을 클릭')}
         {measure &&
@@ -986,8 +752,13 @@ function Help({ onClose, isMobile }: { onClose: () => void; isMobile: boolean })
     ['하단 시트 상단 바', '위·아래로 끌어 크기 조절(반/전체) 또는 닫기'],
   ];
   const shortcuts: [string, string][] = [
-    ['클릭 → 드래그 / 파란 고리', '가구 선택 후 이동 · 회전 (벽 자동 밀착, Alt 스냅 해제)'],
-    ['책상·수납장 위로 끌기', '위에 올리기 — 책상을 옮기면 위의 물건도 함께 (Alt: 높이 그대로 · 아래로 밀어 넣기)'],
+    ['드래그 / 파란 고리', '이동 / 회전 · S를 누르면 스냅 해제'],
+    ['Option (Alt) + 드래그', '가구 복제 후 이동'],
+    ['Shift + 클릭 / 빈 곳 드래그', '다중 선택 / 영역 선택'],
+    ['Shift + 가구 드래그', '한 축으로 이동'],
+    ['F / 더블클릭', '선택에 초점 · 빈 곳은 전체 보기'],
+    ['Space + 드래그', '화면 이동'],
+    ['책상·수납장 위로 끌기', '책상을 옮기면 위의 물건도 함께 이동 · S로 높이 유지'],
     ['미선택 영역 드래그 / 우클릭', '3D 카메라 회전 · 평행 이동'],
     ['1인칭 바닥·가구 클릭', '바닥으로 걸어가기 · 소파/침대 앉기·눕기'],
     ['R / Shift+R', '선택·배치 가구 90° 회전'],
@@ -1041,7 +812,19 @@ function useKeys(planEditActive: boolean) {
   useEffect(() => {
     // Track the way focus was entered. Browsers switch :focus-visible on the Tab keydown itself.
     let keyboardNavigation = false;
-    const pointer = () => { keyboardNavigation = false; };
+    let endKeyEdit: ((cancel?: boolean) => void) | undefined;
+    const end = (cancel = false) => { endKeyEdit?.(cancel); endKeyEdit = undefined; };
+    const pan = (active: boolean) => {
+      held.pan = active;
+      document.querySelector('.studio-root')?.classList.toggle('hold-pan', active);
+    };
+    const release = (e: KeyboardEvent) => {
+      if (e.code === 'KeyS') held.free = false;
+      if (e.code === 'Space') pan(false);
+      if (e.code.startsWith('Arrow') || e.code.startsWith('Page')) end();
+    };
+    const reset = () => { held.free = false; pan(false); end(); };
+    const pointer = () => { keyboardNavigation = false; end(); };
     const k = (e: KeyboardEvent) => {
       const t = e.target as HTMLElement;
       if (e.key === 'Tab' && (e.shiftKey || t?.closest('input,textarea,select,[contenteditable],[role="dialog"],.popover-menu')))
@@ -1050,6 +833,18 @@ function useKeys(planEditActive: boolean) {
           document.querySelector('[role="dialog"]:not([inert] *)')) return;
       const s = useStore.getState();
       const mod = e.ctrlKey || e.metaKey;
+      if (useScene.getState().menu) return;
+      if (s.view !== 'walk' && s.view !== 'mood' && !mod) {
+        if (e.code === 'KeyS') { held.free = true; return; }
+        if (e.code === 'Space' && !keyboardNavigation) { e.preventDefault(); pan(true); return; }
+      }
+      if (e.key === 'Escape' && endKeyEdit) { end(true); return; }
+      if (useScene.getState().dragging) return;
+      if (mod && e.code === 'KeyA' && !planEditRef.current && s.view !== 'mood' && s.view !== 'walk') {
+        e.preventDefault();
+        s.select(activeVersion(s.project)!.items.filter((it) => !it.hidden).map((it) => it.id));
+        return;
+      }
       if (mod && e.code === 'KeyS') { e.preventDefault(); void s.syncNow(); return; }
       if (e.key === 'Tab' && !e.shiftKey && !mod && !e.altKey && s.view !== 'mood' && !e.repeat &&
           (!keyboardNavigation || s.focusMode || !t.closest('a,button,[tabindex],summary'))) {
@@ -1119,12 +914,14 @@ function useKeys(planEditActive: boolean) {
       }
       const v = activeVersion(s.project)!;
       const movable = sel.filter((id) => !v.items.find((i) => i.id === id)?.locked);
+      if (e.code === 'KeyL') return s.toggleLock();
+      if (e.code === 'KeyH') return s.hideSelected();
+      if (e.code === 'KeyF') return focusSelection();
       if (!movable.length) return;
-      if (e.key === 'r' || e.key === 'R') return s.updateItems(movable, (it) => (it.rot = normDeg(it.rot + (e.shiftKey ? 90 : -90))));
-      if (e.key === 'q' || e.key === 'Q') return s.updateItems(movable, (it) => (it.rot = normDeg(it.rot + (s.snap.angle || 15))));
-      if (e.key === 'e' || e.key === 'E') return s.updateItems(movable, (it) => (it.rot = normDeg(it.rot - (s.snap.angle || 15))));
-      if (e.key === 'h' || e.key === 'H') return s.updateItems(movable, (it) => (it.hidden = true));
-      if (e.key === 'l' || e.key === 'L') return s.updateItems(sel, (it) => (it.locked = !it.locked));
+      if (e.code === 'KeyR') return s.rotateSelected(e.shiftKey ? 90 : -90);
+      if (e.code === 'KeyQ') return s.rotateSelected(s.snap.angle || 15);
+      if (e.code === 'KeyE') return s.rotateSelected(-(s.snap.angle || 15));
+      if (e.code.startsWith('Arrow') || e.code.startsWith('Page')) endKeyEdit ??= s.beginEdit();
       if (e.key === 'PageUp' || e.key === 'PageDown') {
         e.preventDefault();
         return s.updateItems(movable, (it) => (it.y = Math.max(0, it.y + (e.key === 'PageUp' ? 5 : -5))));
@@ -1141,9 +938,14 @@ function useKeys(planEditActive: boolean) {
     };
     window.addEventListener('pointerdown', pointer, true);
     window.addEventListener('keydown', k);
+    window.addEventListener('keyup', release);
+    window.addEventListener('blur', reset);
     return () => {
       window.removeEventListener('pointerdown', pointer, true);
       window.removeEventListener('keydown', k);
+      window.removeEventListener('keyup', release);
+      window.removeEventListener('blur', reset);
+      reset();
     };
   }, []);
 }
