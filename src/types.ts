@@ -291,6 +291,13 @@ export interface MoveInSettings {
   stairs?: boolean;
 }
 
+export type CameraPose =
+  | { view: '3d'; pos: [number, number, number]; target: [number, number, number] }
+  | { view: 'top'; pos: [number, number, number]; target: [number, number, number]; zoom: number }
+  | { view: '2d'; box: { x: number; y: number; w: number; h: number } };
+
+export type CameraBookmark = CameraPose & { id: string; name: string };
+
 export interface Project {
   id: string;
   name: string;
@@ -298,6 +305,7 @@ export interface Project {
   updatedAt: number;
   plan: FloorPlan;
   versions: Version[];
+  cameraViews?: CameraBookmark[];
   activeVersionId: string;
   customProducts: Product[];
   shortlist: string[];

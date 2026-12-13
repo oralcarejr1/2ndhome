@@ -1,3 +1,5 @@
+import { EditRange } from './Numeric';
+import { useDialog } from './Chrome';
 import {
   BedDouble,
   Camera,
@@ -46,7 +48,6 @@ export function LayoutListPanel({ onFocusDone }: { onFocusDone?: () => void } = 
   const select = useStore((s) => s.select);
   const updateItems = useStore((s) => s.updateItems);
   const mutate = useStore((s) => s.mutate);
-  const mutateVersion = useStore((s) => s.mutateVersion);
   const totals = useLayoutTotals();
   const issues = useMemo(() => computeIssues(project, v), [project.plan, v, project.customProducts]);
   const badIssueCount = useMemo(() => {
@@ -107,11 +108,14 @@ export function LayoutListPanel({ onFocusDone }: { onFocusDone?: () => void } = 
           {iss && iss.length > 0 && <div className={'placed-warn lvl-' + lvl}>{iss.map((x) => x.msg).join(' · ')}</div>}
         </div>
         <div className="placed-actions" onClick={(e) => e.stopPropagation()}>
-          <button className="icon-xs" title={it.hidden ? '보이기' : '숨기기'} aria-label={it.hidden ? '보이기' : '숨기기'} onClick={() => updateItems([it.id], (x) => (x.hidden = !x.hidden))}>
+          <button className="icon-xs" data-tip={it.hidden ? '보이기' : '숨기기'} aria-label={it.hidden ? '보이기' : '숨기기'} onClick={() => {
+            updateItems([it.id], (x) => (x.hidden = !x.hidden));
+            if (!it.hidden) select(selection.filter((id) => id !== it.id));
+          }}>
             {it.hidden ? <EyeOff size={12} /> : <Eye size={12} />}
           </button>
           {!it.locked && (
-            <button className="icon-xs danger" title="삭제" aria-label="삭제" onClick={() => mutateVersion((vv) => (vv.items = vv.items.filter((x) => x.id !== it.id)))}>
+            <button className="icon-xs danger" data-tip="삭제" aria-label="삭제" onClick={() => useStore.getState().removeItems([it.id])}>
               <Trash2 size={12} />
             </button>
           )}
@@ -249,7 +253,7 @@ export function HumanPanel({ onFocusDone }: { onFocusDone?: () => void } = {}) {
       </div>
 
       {view === 'walk' ? (
-        <button className="btn-primary full-width pov-active-btn" onClick={() => setView('3d')}>
+        <button className="btn-primary full-width pov-active-btn" onClick={() => setView(useStore.getState().walkReturn)}>
           <Eye size={14} /> 1인칭 종료 → 3D 전체
         </button>
       ) : (
@@ -287,13 +291,12 @@ export function HumanPanel({ onFocusDone }: { onFocusDone?: () => void } = {}) {
             아바타 표시
           </label>
         </div>
-        <input
-          type="range"
+        <EditRange
+          aria-label="아바타 키"
           min={140}
           max={200}
           step={1}
           value={prof.height}
-          onPointerDown={() => useStore.getState().checkpoint()}
           onChange={(e) => setHeight(Number(e.target.value), false)}
         />
         <div className="quick-elev-row">
@@ -399,7 +402,7 @@ export function HumanPanel({ onFocusDone }: { onFocusDone?: () => void } = {}) {
               기준
             </button>
             {project.profiles.length > 1 && (
-              <button className="icon-xs danger" onClick={() => setProfiles((ps) => ps.splice(ps.findIndex((x) => x.id === p.id), 1))}>
+              <button className="icon-xs danger" aria-label="프로필 삭제" onClick={() => setProfiles((ps) => ps.splice(ps.findIndex((x) => x.id === p.id), 1))}>
                 <Trash2 size={12} />
               </button>
             )}
@@ -578,7 +581,7 @@ export function VersionsPanel({ onCompare }: { onCompare: () => void }) {
               useScene.getState().captureThumb?.();
               onCompare();
             }}
-            title="버전 2개 나란히 비교"
+            data-tip="버전 2개 나란히 비교"
           >
             <Columns2 size={13} /> 비교
           </button>
@@ -650,7 +653,7 @@ export function VersionsPanel({ onCompare }: { onCompare: () => void }) {
                     {isActive ? (
                       <>
                         {(saveState === 'error' || saveState === 'saving') && sync === 'server' ? (
-                          <button className={'ver-save-pill clickable st-' + saveState} onClick={() => void syncNow()} title={activeSaveTitle}>
+                          <button className={'ver-save-pill clickable st-' + saveState} onClick={() => void syncNow()} aria-label={activeSaveTitle}>
                             <span className={'sync-pip st-' + saveState} /> {activeSaveText}
                           </button>
                         ) : (
@@ -658,7 +661,7 @@ export function VersionsPanel({ onCompare }: { onCompare: () => void }) {
                             <span className={'sync-pip st-' + saveState} /> {activeSaveText}
                           </span>
                         )}
-                        <button className="btn-xs" style={{ marginLeft: 'auto' }} title="현재 배치 복제해 새 버전 만들기" onClick={() => quickClone(v)}>
+                        <button className="btn-xs" style={{ marginLeft: 'auto' }} data-tip="현재 배치 복제해 새 버전 만들기" onClick={() => quickClone(v)}>
                           <Copy size={11} /> 복제
                         </button>
                       </>
@@ -690,7 +693,7 @@ export function VersionsPanel({ onCompare }: { onCompare: () => void }) {
                             notify(`'${v.name}' 버전을 현재 배치로 덮어썼어요`);
                           }}
                         />
-                        <button className="btn-xs" title="이 버전 복제해 새 버전 만들기" onClick={() => quickClone(v)}>
+                        <button className="btn-xs" aria-label="이 버전 복제해 새 버전 만들기" onClick={() => quickClone(v)}>
                           <Copy size={11} />
                         </button>
                       </>
@@ -889,6 +892,7 @@ export function VersionsPanel({ onCompare }: { onCompare: () => void }) {
 
 // ------------------------------------------------------------------ compare modal
 export function CompareModal({ onClose }: { onClose: () => void }) {
+  const dialog = useDialog(onClose);
   const project = useStore((s) => s.project)!;
   const setActiveVersion = useStore((s) => s.setActiveVersion);
   const vs = project.versions;
@@ -934,7 +938,7 @@ export function CompareModal({ onClose }: { onClose: () => void }) {
         </div>
         <button
           className="btn-secondary full-width"
-          disabled={v.id === project.activeVersionId}
+          disabled={v.id === project.activeVersionId} data-reason="이미 열려 있는 버전입니다"
           onClick={() => {
             setActiveVersion(v.id);
             onClose();
@@ -962,7 +966,7 @@ export function CompareModal({ onClose }: { onClose: () => void }) {
   const mB = B ? ergoReport(project, B) : null;
   return (
     <div className="modal-backdrop" onPointerDown={(e) => e.target === e.currentTarget && onClose()}>
-      <div className="modal-card modal-lg">
+      <div ref={dialog} role="dialog" aria-modal="true" aria-label="버전 비교" tabIndex={-1} className="modal-card modal-lg">
         <div className="modal-header">
           <div>
             <h3>버전 비교</h3>

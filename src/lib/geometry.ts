@@ -91,6 +91,29 @@ export function polyOverlap(a: Vec2[], b: Vec2[]): number {
   return minDepth;
 }
 
+/** Sutherland–Hodgman clipping, with either winding accepted for the convex clip polygon. */
+export function intersectConvex(subject: Vec2[], clip: Vec2[]): Vec2[] {
+  if (subject.length < 3 || clip.length < 3) return [];
+  const sign = Math.sign(clip.reduce((s, p, i) => s + cross(p, clip[(i + 1) % clip.length]), 0));
+  if (!sign) return [];
+  let result = subject;
+  for (let i = 0; i < clip.length && result.length; i++) {
+    const start = clip[i], dir = sub(clip[(i + 1) % clip.length], start);
+    const distance = (p: Vec2) => sign * cross(dir, sub(p, start));
+    const input = result;
+    result = [];
+    let a = input[input.length - 1], da = distance(a);
+    for (const b of input) {
+      const db = distance(b);
+      if ((da < 0) !== (db < 0)) result.push(add(a, mul(sub(b, a), da / (da - db))));
+      if (db >= 0) result.push(b);
+      a = b;
+      da = db;
+    }
+  }
+  return polyArea(result) < 1e-6 ? [] : result;
+}
+
 export function pointInPoly(p: Vec2, poly: Vec2[]): boolean {
   let inside = false;
   for (let i = 0, j = poly.length - 1; i < poly.length; j = i++) {

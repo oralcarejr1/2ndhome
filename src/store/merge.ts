@@ -75,6 +75,9 @@ export function merge3(base: Project | null, local: Project, remote: Project): {
 
   const merged: Project = {
     ...remote,
+    ...(local.cameraViews || remote.cameraViews ? {
+      cameraViews: mergeById(base?.cameraViews, local.cameraViews ?? [], remote.cameraViews ?? []),
+    } : {}),
     name: pick('name'),
     plan: pick('plan'),
     profiles: pick('profiles'),

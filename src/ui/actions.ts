@@ -1,5 +1,5 @@
 import { defaultElev, defaultMount } from '../catalog/products';
-import { nearestWall } from '../lib/analysis';
+import { computeIssues, nearestWall } from '../lib/analysis';
 import { anthro } from '../lib/ergonomics';
 import { bboxOf, deg2rad, normDeg, polyArea } from '../lib/geometry';
 import { findFreeSpot } from '../lib/snap';
@@ -83,11 +83,19 @@ export function placeNow(productId: string) {
     x = spot.x;
     z = spot.z;
   }
+  const probe = { id: '__preview', productId, x, z, y, rot };
+  const issue = computeIssues(p, { ...v, items: [...v.items, probe] }, probe.id).get(probe.id)?.find((i) => i.level === 'bad');
+  if (issue) {
+    if (s.view === 'mood' || s.view === 'walk') s.setView('3d');
+    s.startPlacing(productId);
+    s.notify('자동으로 놓을 자리가 없어요. 위치를 직접 골라주세요.');
+    return;
+  }
   const id = s.addItem(productId, x, z, { rot, y });
-  useStore.setState({ placing: null });
+  s.cancelPlacing();
   if (s.view === 'mood' || s.view === 'walk') s.setView('3d');
   requestCamera('focus', { x, z });
-  s.notify(`${prod.name} 배치됨 — 드래그하거나 미세 이동으로 조절하세요`);
+  s.notify(`${prod.name} 배치됨`);
   return id;
 }
 

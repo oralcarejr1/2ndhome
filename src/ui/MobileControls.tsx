@@ -79,7 +79,7 @@ export function SheetGrabber({
           type="button"
           className="sheet-grabber-btn"
           onClick={() => onChangeSize(size === 'full' ? 'half' : 'full')}
-          title={size === 'full' ? '절반 크기로' : '전체 크기로'}
+          data-tip={size === 'full' ? '절반 크기로' : '전체 크기로'}
           aria-label={size === 'full' ? '시트 줄이기' : '시트 펼치기'}
         >
           {size === 'full' ? <Minimize2 size={14} /> : <Maximize2 size={14} />}
@@ -88,7 +88,7 @@ export function SheetGrabber({
           type="button"
           className="sheet-grabber-btn"
           onClick={() => onChangeSize('closed')}
-          title="패널 닫기"
+          data-tip="패널 닫기"
           aria-label="패널 닫기"
         >
           <X size={15} />
@@ -120,7 +120,10 @@ export function NudgePad({ onClose }: { onClose: () => void }) {
     ...people.map((h) => h.id),
   ];
 
+  const endEdit = useRef<((cancel?: boolean) => void) | null>(null);
   const stopHold = () => {
+    endEdit.current?.();
+    endEdit.current = null;
     if (holdRef.current.timer) {
       clearTimeout(holdRef.current.timer);
       holdRef.current.timer = null;
@@ -131,7 +134,22 @@ export function NudgePad({ onClose }: { onClose: () => void }) {
     }
   };
 
-  useEffect(() => stopHold, []);
+  const cancelHold = () => { endEdit.current?.(true); stopHold(); };
+  useEffect(() => {
+    const cancel = (e: KeyboardEvent) => {
+      if (e.key !== 'Escape' || !endEdit.current) return;
+      e.preventDefault();
+      e.stopPropagation();
+      cancelHold();
+    };
+    window.addEventListener('blur', cancelHold);
+    window.addEventListener('keydown', cancel, true);
+    return () => {
+      stopHold();
+      window.removeEventListener('blur', cancelHold);
+      window.removeEventListener('keydown', cancel, true);
+    };
+  }, []);
 
   if (!movableIds.length) return null;
 
@@ -156,22 +174,14 @@ export function NudgePad({ onClose }: { onClose: () => void }) {
     if (e.button !== 0) return;
     e.preventDefault();
     stopHold();
-    useStore.getState().checkpoint();
+    endEdit.current = useStore.getState().beginEdit();
     action(false);
     holdRef.current.timer = setTimeout(() => {
       holdRef.current.interval = setInterval(() => action(false), 90);
     }, 280);
   };
 
-  const rotateBy = (delta: number, history: boolean) => {
-    updateItems(
-      movableIds,
-      (it) => {
-        it.rot = normDeg(it.rot + delta);
-      },
-      history,
-    );
-  };
+  const rotateBy = (delta: number, _history: boolean) => useStore.getState().rotateSelected(delta);
 
   const elevateBy = (delta: number, history: boolean) => {
     const maxCeil = project.plan.ceiling;
@@ -218,7 +228,7 @@ export function NudgePad({ onClose }: { onClose: () => void }) {
             </button>
           ))}
         </div>
-        <button type="button" className="nudge-close" onClick={onClose} title="미세 이동 닫기" aria-label="미세 이동 닫기">
+        <button type="button" className="nudge-close" onClick={onClose} data-tip="미세 이동 닫기" aria-label="미세 이동 닫기">
           <X size={14} />
         </button>
       </div>
@@ -231,9 +241,10 @@ export function NudgePad({ onClose }: { onClose: () => void }) {
             className="nudge-key"
             onPointerDown={startHold((h) => moveDir('up', h))}
             onPointerUp={stopHold}
-            onPointerCancel={stopHold}
+            onPointerCancel={cancelHold}
             onPointerLeave={stopHold}
             aria-label={`위로 ${step}cm 이동`}
+            data-tip={`위로 ${step}cm 이동` + (step === 1 || step === 10 ? ' (' + (step === 10 ? 'Shift ' : '') + '↑)' : '')}
           >
             <ArrowUp size={16} />
           </button>
@@ -243,9 +254,10 @@ export function NudgePad({ onClose }: { onClose: () => void }) {
             className="nudge-key"
             onPointerDown={startHold((h) => moveDir('left', h))}
             onPointerUp={stopHold}
-            onPointerCancel={stopHold}
+            onPointerCancel={cancelHold}
             onPointerLeave={stopHold}
             aria-label={`왼쪽으로 ${step}cm 이동`}
+            data-tip={`왼쪽으로 ${step}cm 이동` + (step === 1 || step === 10 ? ' (' + (step === 10 ? 'Shift ' : '') + '←)' : '')}
           >
             <ArrowLeft size={16} />
           </button>
@@ -255,9 +267,10 @@ export function NudgePad({ onClose }: { onClose: () => void }) {
             className="nudge-key"
             onPointerDown={startHold((h) => moveDir('right', h))}
             onPointerUp={stopHold}
-            onPointerCancel={stopHold}
+            onPointerCancel={cancelHold}
             onPointerLeave={stopHold}
             aria-label={`오른쪽으로 ${step}cm 이동`}
+            data-tip={`오른쪽으로 ${step}cm 이동` + (step === 1 || step === 10 ? ' (' + (step === 10 ? 'Shift ' : '') + '→)' : '')}
           >
             <ArrowRight size={16} />
           </button>
@@ -267,9 +280,10 @@ export function NudgePad({ onClose }: { onClose: () => void }) {
             className="nudge-key"
             onPointerDown={startHold((h) => moveDir('down', h))}
             onPointerUp={stopHold}
-            onPointerCancel={stopHold}
+            onPointerCancel={cancelHold}
             onPointerLeave={stopHold}
             aria-label={`아래로 ${step}cm 이동`}
+            data-tip={`아래로 ${step}cm 이동` + (step === 1 || step === 10 ? ' (' + (step === 10 ? 'Shift ' : '') + '↓)' : '')}
           >
             <ArrowDown size={16} />
           </button>
@@ -283,7 +297,7 @@ export function NudgePad({ onClose }: { onClose: () => void }) {
               className="nudge-act"
               onPointerDown={startHold((h) => rotateBy(15, h))}
               onPointerUp={stopHold}
-              onPointerCancel={stopHold}
+              onPointerCancel={cancelHold}
               onPointerLeave={stopHold}
               aria-label="반시계 15도 회전"
             >
@@ -294,7 +308,7 @@ export function NudgePad({ onClose }: { onClose: () => void }) {
               className="nudge-act"
               onPointerDown={startHold((h) => rotateBy(-15, h))}
               onPointerUp={stopHold}
-              onPointerCancel={stopHold}
+              onPointerCancel={cancelHold}
               onPointerLeave={stopHold}
               aria-label="시계 15도 회전"
             >
@@ -309,9 +323,9 @@ export function NudgePad({ onClose }: { onClose: () => void }) {
                 className="nudge-act"
                 onPointerDown={startHold((h) => elevateBy(-5, h))}
                 onPointerUp={stopHold}
-                onPointerCancel={stopHold}
+                onPointerCancel={cancelHold}
                 onPointerLeave={stopHold}
-                aria-label="높이 5cm 낮추기"
+                aria-label="높이 5cm 낮추기" data-tip="높이 낮추기 (Page Down)"
               >
                 <ChevronDown size={13} /> 5
               </button>
@@ -320,9 +334,9 @@ export function NudgePad({ onClose }: { onClose: () => void }) {
                 className="nudge-act"
                 onPointerDown={startHold((h) => elevateBy(5, h))}
                 onPointerUp={stopHold}
-                onPointerCancel={stopHold}
+                onPointerCancel={cancelHold}
                 onPointerLeave={stopHold}
-                aria-label="높이 5cm 올리기"
+                aria-label="높이 5cm 올리기" data-tip="높이 올리기 (Page Up)"
               >
                 <ChevronUp size={13} /> 5
               </button>
@@ -331,7 +345,7 @@ export function NudgePad({ onClose }: { onClose: () => void }) {
 
           <div className="nudge-mini-row">
             {singleItem && (
-              <button type="button" className="nudge-act" onClick={snapToNearestWall} title="가장 가까운 벽에 밀착">
+              <button type="button" className="nudge-act" onClick={snapToNearestWall} data-tip="가장 가까운 벽에 밀착">
                 벽 밀착
               </button>
             )}
@@ -339,7 +353,7 @@ export function NudgePad({ onClose }: { onClose: () => void }) {
               type="button"
               className={'nudge-act' + (snapOn ? ' on' : '')}
               onClick={toggleSnap}
-              title={snapOn ? '자석 스냅 끄기' : '자석 스냅 켜기'}
+              aria-label={snapOn ? '자석 스냅 끄기' : '자석 스냅 켜기'}
               aria-pressed={snapOn}
             >
               <Magnet size={12} /> {snapOn ? '스냅' : '자유'}
