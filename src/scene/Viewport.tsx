@@ -1,3 +1,4 @@
+import { prefersReducedMotion } from '../lib/preferences';
 import { Html, Line, OrbitControls, OrthographicCamera, PerspectiveCamera } from '@react-three/drei';
 import { Canvas, ThreeEvent, useFrame, useThree } from '@react-three/fiber';
 import { memo, Suspense, useEffect, useMemo, useRef, useState } from 'react';
@@ -130,6 +131,25 @@ function Lights({ project, version }: { project: Project; version: Version }) {
 }
 
 // ------------------------------------------------------------------ cameras & controls
+/** Fit the plan inside the space between the panels, including on portrait displays. */
+function overview(project: Project, width: number, height: number) {
+  const b = planBounds(project);
+  const center = new THREE.Vector3((b.minX + b.maxX) * S / 2, project.plan.ceiling * S * .4, (b.minY + b.maxY) * S / 2);
+  const back = new THREE.Vector3(.35, 1.05, .95).normalize();
+  const right = new THREE.Vector3().crossVectors(new THREE.Vector3(0, 1, 0), back).normalize();
+  const up = new THREE.Vector3().crossVectors(back, right);
+  const slope = Math.tan(Math.PI / 8); // half of 45° vertical field of view
+  const horizontal = slope * Math.max(1, width) / Math.max(1, height) * .93;
+  const vertical = slope * Math.max(.4, 1 - 152 / Math.max(1, height));
+  let distance = 1;
+  for (const x of [b.minX, b.maxX]) for (const z of [b.minY, b.maxY]) for (const y of [0, project.plan.ceiling]) {
+    const corner = new THREE.Vector3(x * S, y * S, z * S).sub(center);
+    const required = Math.max(Math.abs(corner.dot(right)) / horizontal, Math.abs(corner.dot(up)) / vertical);
+    distance = Math.max(distance, required + corner.dot(back));
+  }
+  return { pos: center.clone().addScaledVector(back, distance).toArray(), target: center.toArray() };
+}
+
 function Cameras({ project }: { project: Project }) {
   const view = useStore((s) => s.view);
   const { size } = useThree();
@@ -138,16 +158,9 @@ function Cameras({ project }: { project: Project }) {
   const cz = ((b.minY + b.maxY) / 2) * S;
   const span = Math.max(b.maxX - b.minX, b.maxY - b.minY) * S;
   const zoom = Math.min(size.width / (span * 1.15), size.height / ((b.maxY - b.minY) * S * 1.4 + 0.5));
-  const far = Math.max(1, (0.9 * size.height) / Math.max(1, size.width));
-
-  const initPersp = useMemo(() => {
-    const saved = useScene.getState().camSaved[project.id];
-    return {
-      pos: (saved?.pos ?? [cx + span * 0.35 * far, (span * 0.95 + 1.5) * far, cz + span * 0.95 * far]) as [number, number, number],
-      target: (saved?.target ?? [cx, 0.6, cz]) as [number, number, number],
-    };
-    // Only compute initial camera when project or entering 3d view changes
-  }, [project.id, view === '3d']);
+  const initPersp = useMemo(() =>
+    useScene.getState().camSaved[project.id] ?? overview(project, size.width, size.height),
+    [project.id, view === '3d', size.width, size.height]);
 
   const initTopPos = useMemo(() => [cx, 20, cz] as [number, number, number], [project.id, view === 'top']);
   const initTopTarget = useMemo(() => [cx, 0, cz] as [number, number, number], [project.id, view === 'top']);
@@ -179,11 +192,12 @@ function TopControls({ initialTarget }: { initialTarget: [number, number, number
       ctrlRef.current.target.set(initialTarget[0], initialTarget[1], initialTarget[2]);
       ctrlRef.current.update();
     }
-  }, [initialTarget]);
+  }, [initialTarget, cam]);
   if (!(cam as THREE.OrthographicCamera).isOrthographicCamera) return null;
   return (
     <OrbitControls
       ref={ctrlRef as never}
+      target={initialTarget}
       makeDefault
       enableRotate={false}
       enabled={!dragging}
@@ -216,7 +230,7 @@ function PerspControls({ projectId, initialTarget }: { projectId: string; initia
       ctrlRef.current.update();
       syncForward();
     }
-  }, [initialTarget]);
+  }, [initialTarget, cam]);
 
   const snapshot = () => {
     const c = ctrlRef.current;
@@ -243,6 +257,7 @@ function PerspControls({ projectId, initialTarget }: { projectId: string; initia
   return (
     <OrbitControls
       ref={ctrlRef as never}
+      target={initialTarget}
       makeDefault
       enabled={!dragging}
       maxPolarAngle={Math.PI / 2 - 0.03}
@@ -1180,6 +1195,8 @@ const ItemNode = memo(function ItemNode({
 }) {
   const { gl } = useThree();
   const dims = effectiveItemDims(it, prod);
+  const [hovered, setHovered] = useState(false);
+  const hover = hovered && !walk && !busy;
   return (
     <group
       position={[it.x, it.y, it.z]}
@@ -1188,9 +1205,11 @@ const ItemNode = memo(function ItemNode({
       onPointerOver={(e) => {
         if (walk || busy || useScene.getState().dragging) return;
         e.stopPropagation();
+        setHovered(true);
         gl.domElement.style.cursor = sel && !it.locked ? 'grab' : 'pointer';
       }}
       onPointerOut={() => {
+        setHovered(false);
         if (!useScene.getState().dragging && !busy) gl.domElement.style.cursor = '';
       }}
       onPointerDown={(e) => {
@@ -1214,10 +1233,10 @@ const ItemNode = memo(function ItemNode({
       <group scale={[it.mirror ? -1 : 1, 1, 1]}>
         <ItemModel item={it} prod={prod} imageRef={imageRef} />
       </group>
-      {sel && !walk && <OutlineBox w={dims.w} d={dims.d} h={dims.h} color={it.locked ? '#8a847c' : '#2f6fed'} />}
+      <OutlineBox w={dims.w} d={dims.d} h={dims.h}
+        color={sel ? (it.locked ? '#8a847c' : '#2f6fed') : hover ? '#7099d1' : bad ? '#e5484d' : '#f08c00'}
+        opacity={walk ? 0 : sel ? 1 : hover ? 0.7 : bad || warn ? 0.9 : 0} />
       {sel && !walk && <Footprint w={dims.w} d={dims.d} color="#2f6fed" y={-it.y + 0.8} />}
-      {!sel && bad ? <OutlineBox w={dims.w} d={dims.d} h={dims.h} color="#e5484d" pad={0.5} /> : null}
-      {!sel && warn ? <OutlineBox w={dims.w} d={dims.d} h={dims.h} color="#f08c00" pad={0.5} /> : null}
       {bad ? <Footprint w={dims.w} d={dims.d} color="#e5484d" opacity={0.28} y={-it.y + 0.9} /> : null}
     </group>
   );
@@ -1611,7 +1630,7 @@ interface CamAnim {
 
 function CameraRig({ project, version }: { project: Project; version: Version }) {
   const req = useScene((s) => s.camReq);
-  const { camera, invalidate } = useThree();
+  const { camera, invalidate, size } = useThree();
   const controls = useThree((st) => st.controls) as unknown as {
     target: THREE.Vector3;
     update: () => void;
@@ -1671,8 +1690,9 @@ function CameraRig({ project, version }: { project: Project; version: Version })
     let pos: THREE.Vector3 | null = null;
     let tgt: THREE.Vector3 | null = null;
     if (req.preset === 'iso') {
-      pos = new THREE.Vector3(cx + span * 0.35, span * 0.95 + 1.5, cz + span * 0.95);
-      tgt = new THREE.Vector3(cx, 0.6, cz);
+      const frame = overview(project, size.width, size.height);
+      pos = new THREE.Vector3(...frame.pos);
+      tgt = new THREE.Vector3(...frame.target);
     } else if (req.preset === 'window') {
       const f = openingFrame((o) => o.type === 'window' || o.type === 'balcony');
       if (f) {
@@ -1714,7 +1734,7 @@ function CameraRig({ project, version }: { project: Project; version: Version })
     if (pos || tgt) {
       animRef.current = {
         t0: performance.now(),
-        dur: req.preset === 'zoom' ? 160 : 280,
+        dur: prefersReducedMotion() ? 1 : req.preset === 'zoom' ? 150 : 350,
         p0: camera.position.clone(),
         p1: pos ?? camera.position.clone(),
         tgt0: controls.target.clone(),

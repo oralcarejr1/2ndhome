@@ -1,3 +1,4 @@
+import { EditRange } from './Numeric';
 import {
   Columns2,
   DoorOpen,
@@ -949,10 +950,10 @@ export function PlanEditor({
       <div className="insp-section">
         <div className="insp-label">집 전체 대칭 반전</div>
         <div className="seg-grid-2">
-          <button className="btn-secondary" onClick={() => flipHome('long')} title="긴 변을 따라 좌우 대칭 반전">
+          <button className="btn-secondary" onClick={() => flipHome('long')} data-tip="긴 변을 따라 좌우 대칭 반전">
             <FlipVertical2 size={13} /> 긴 축 반전
           </button>
-          <button className="btn-secondary" onClick={() => flipHome('short')} title="짧은 변을 따라 좌우 대칭 반전">
+          <button className="btn-secondary" onClick={() => flipHome('short')} data-tip="짧은 변을 따라 좌우 대칭 반전">
             <FlipHorizontal2 size={13} /> 짧은 축 반전
           </button>
         </div>
@@ -969,13 +970,12 @@ export function PlanEditor({
             <span className="mini-cap" style={{ margin: 0 }}>투명도</span>
             <b className="mono" style={{ fontSize: 11 }}>{Math.round(plan.underlay.opacity * 100)}%</b>
           </div>
-          <input
-            type="range"
+          <EditRange
+            aria-label="밑그림 투명도"
             min={0.1}
             max={1}
             step={0.05}
             value={plan.underlay.opacity}
-            onPointerDown={() => useStore.getState().checkpoint()}
             onChange={(e) => mutate((p) => (p.plan.underlay!.opacity = +e.target.value), false)}
             style={{ marginTop: 4 }}
           />
@@ -998,10 +998,10 @@ export function PlanEditor({
         <div className="plan-tools-wrap">
           <div className="plan-tools">
             <div className="tool-group">
-              <button className={!editing ? 'on' : ''} onClick={() => onToggleEdit(false)} title="가구를 끌어 옮기기">
+              <button className={!editing ? 'on' : ''} onClick={() => onToggleEdit(false)} data-tip="가구를 끌어 옮기기">
                 <MousePointer2 size={13} /> 가구 배치
               </button>
-              <button className={editing ? 'on' : ''} onClick={() => onToggleEdit(true)} title="벽·문·창·방 수정">
+              <button className={editing ? 'on' : ''} onClick={() => onToggleEdit(true)} data-tip="벽·문·창·방 수정">
                 <Spline size={13} /> 도면 편집
               </button>
             </div>
@@ -1024,12 +1024,12 @@ export function PlanEditor({
                       setTool(t);
                       setDraft([]);
                     }}
-                    title={l}
+                    aria-label={l}
                   >
                     {ic} {l}
                   </button>
                 ))}
-                <button onClick={() => fileRef.current?.click()} title="평면도 이미지를 깔고 따라 그리기">
+                <button onClick={() => fileRef.current?.click()} data-tip="평면도 이미지를 깔고 따라 그리기">
                   <ImageIcon size={13} /> 도면 이미지
                 </button>
                 {plan.underlay && (
@@ -1163,7 +1163,7 @@ export function PlanEditor({
               const fill = r.prod.model === 'rug' ? P.furnRug : r.it.locked ? P.furnLocked : P.furnFill;
               const stroke = on ? P.accent : bad ? P.bad : warn ? P.warn : P.furnStroke;
               return (
-                <g key={r.it.id}>
+                <g key={r.it.id} className="plan-furniture" data-selected={on}>
                   <polygon
                     data-k={tool === 'furn' ? 'furn' : undefined}
                     data-id={r.it.id}
@@ -1375,10 +1375,10 @@ export function PlanEditor({
         </svg>
 
         <div className="fp2d-zoom-bar">
-          <button onClick={() => setVb((o) => ({ x: o.x + o.w * 0.125, y: o.y + o.h * 0.125, w: o.w * 0.75, h: o.h * 0.75 }))} title="확대" aria-label="확대">
+          <button onClick={() => setVb((o) => ({ x: o.x + o.w * 0.125, y: o.y + o.h * 0.125, w: o.w * 0.75, h: o.h * 0.75 }))} data-tip="확대" aria-label="확대">
             <Plus size={13} />
           </button>
-          <button onClick={() => setVb((o) => ({ x: o.x - o.w * 0.165, y: o.y - o.h * 0.165, w: o.w * 1.33, h: o.h * 1.33 }))} title="축소" aria-label="축소">
+          <button onClick={() => setVb((o) => ({ x: o.x - o.w * 0.165, y: o.y - o.h * 0.165, w: o.w * 1.33, h: o.h * 1.33 }))} data-tip="축소" aria-label="축소">
             <Minus size={13} />
           </button>
           <button onClick={() => setVb({ x: bounds.minX - 80, y: bounds.minY - 80, w: bounds.maxX - bounds.minX + 160, h: bounds.maxY - bounds.minY + 160 })}>전체</button>

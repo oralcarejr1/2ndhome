@@ -435,10 +435,10 @@ export function ProductEditor({ base, importUrl, onClose }: { base?: Product; im
           <button className="btn-secondary" onClick={onClose}>
             취소
           </button>
-          <button className="btn-secondary" disabled={loading} onClick={() => save(false)}>
+          <button className="btn-secondary" disabled={loading} data-reason="불러오는 중입니다" onClick={() => save(false)}>
             저장
           </button>
-          <button className="btn-primary" disabled={loading} onClick={() => save(true)}>
+          <button className="btn-primary" disabled={loading} data-reason="불러오는 중입니다" onClick={() => save(true)}>
             저장하고 배치
           </button>
         </>
@@ -472,7 +472,7 @@ export function ProductEditor({ base, importUrl, onClose }: { base?: Product; im
                   }
                 }}
               />
-              <button className="btn-secondary" disabled={loading || !pageUrl.trim()} onClick={importPage}>
+              <button className="btn-secondary" disabled={loading || !pageUrl.trim()} data-reason={loading ? '불러오는 중입니다' : '판매 링크를 입력하세요'} onClick={importPage}>
                 {loading ? '읽는 중…' : '불러오기'}
               </button>
             </div>
@@ -542,7 +542,7 @@ export function ProductEditor({ base, importUrl, onClose }: { base?: Product; im
                   placeholder="상품 페이지 내용을 복사해 붙여넣거나(Ctrl+A→C→V), 상품·사이즈표 캡처 이미지를 이 창 아무 곳에서나 붙여넣으세요(Ctrl+V)"
                 />
                 <div className="import-fallback-acts">
-                  <button type="button" className="btn-secondary" disabled={loading || !pasteText.trim()} onClick={importFromText}>
+                  <button type="button" className="btn-secondary" disabled={loading || !pasteText.trim()} data-reason={loading ? '불러오는 중입니다' : '제품 설명을 붙여 넣으세요'} onClick={importFromText}>
                     텍스트 분석
                   </button>
                   <label className={'btn-secondary' + (loading ? ' disabled' : '')}>
@@ -687,7 +687,7 @@ export function ProductEditor({ base, importUrl, onClose }: { base?: Product; im
               href={warehouseSearchUrl(p)}
               target="_blank"
               rel="noreferrer"
-              title="제품 이름으로 SketchUp 3D Warehouse를 새 탭에서 검색해요"
+              data-tip="제품 이름으로 SketchUp 3D Warehouse를 새 탭에서 검색해요"
             >
               <Search size={14} /> 3D Warehouse에서 찾기
             </a>
@@ -769,7 +769,7 @@ export function ProductEditor({ base, importUrl, onClose }: { base?: Product; im
                     }}
                   />
                   {p.asset.sourceUrl && (
-                    <a className="btn-link-icon" href={p.asset.sourceUrl} target="_blank" rel="noreferrer" title="모델 출처 열기" aria-label="모델 출처 열기">
+                    <a className="btn-link-icon" href={p.asset.sourceUrl} target="_blank" rel="noreferrer" data-tip="모델 출처 열기" aria-label="모델 출처 열기">
                       <ExternalLink size={13} />
                     </a>
                   )}

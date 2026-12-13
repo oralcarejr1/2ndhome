@@ -1,66 +1,11 @@
+import { useDialog } from './Chrome';
 import { useEffect, useState, type ReactNode } from 'react';
 import { X } from 'lucide-react';
 import type { MatKind, MatSpec, ParamDef, ParamValue } from '../types';
 import { MAT_KINDS } from '../lib/materials';
 
-export function Num({
-  value,
-  onChange,
-  unit,
-  step = 1,
-  min,
-  max,
-  title,
-}: {
-  value: number;
-  onChange: (v: number) => void;
-  unit?: string;
-  step?: number;
-  min?: number;
-  max?: number;
-  title?: string;
-}) {
-  const [txt, setTxt] = useState(fmt(value));
-  useEffect(() => setTxt(fmt(value)), [value]);
-  const commit = () => {
-    const v = parseFloat(txt.replace(',', '.'));
-    if (isFinite(v)) {
-      let c = v;
-      if (min != null) c = Math.max(min, c);
-      if (max != null) c = Math.min(max, c);
-      onChange(c);
-      setTxt(fmt(c));
-    } else setTxt(fmt(value));
-  };
-  return (
-    <div className="numwrap" title={title}>
-      <input
-        inputMode="decimal"
-        value={txt}
-        onChange={(e) => setTxt(e.target.value)}
-        onBlur={commit}
-        onKeyDown={(e) => {
-          if (e.key === 'Enter') (e.target as HTMLInputElement).blur();
-          if (e.key === 'ArrowUp' || e.key === 'ArrowDown') {
-            e.preventDefault();
-            const d = (e.key === 'ArrowUp' ? 1 : -1) * (e.shiftKey ? step * 10 : step);
-            let v = (parseFloat(txt) || 0) + d;
-            if (min != null) v = Math.max(min, v);
-            if (max != null) v = Math.min(max, v);
-            onChange(v);
-          }
-          e.stopPropagation();
-        }}
-      />
-      {unit && <em>{unit}</em>}
-    </div>
-  );
-}
-
-function fmt(v: number) {
-  if (!isFinite(v)) return '';
-  return String(Math.round(v * 10) / 10);
-}
+import { Num } from './Numeric';
+export { Num } from './Numeric';
 
 export function Field({ label, children }: { label: string; children: ReactNode }) {
   return (
@@ -72,15 +17,11 @@ export function Field({ label, children }: { label: string; children: ReactNode 
 }
 
 export function Modal({ title, sub, onClose, children, foot, wide, size }: { title: string; sub?: string; onClose: () => void; children: ReactNode; foot?: ReactNode; wide?: boolean; size?: 'md' | 'lg' | 'xl' }) {
-  useEffect(() => {
-    const k = (e: KeyboardEvent) => e.key === 'Escape' && onClose();
-    window.addEventListener('keydown', k);
-    return () => window.removeEventListener('keydown', k);
-  }, [onClose]);
+  const dialog = useDialog(onClose);
   const cls = size ?? (wide ? 'xl' : 'md');
   return (
     <div className="modal-backdrop" onPointerDown={(e) => e.target === e.currentTarget && onClose()}>
-      <div className={'modal-card modal-' + cls}>
+      <div ref={dialog} role="dialog" aria-modal="true" aria-label={title} tabIndex={-1} className={'modal-card modal-' + cls}>
         <div className="modal-header">
           <div>
             <h3>{title}</h3>
@@ -147,7 +88,7 @@ export function MatInput({ label, value, onChange, palette }: { label: string; v
       {palette && palette.length > 0 && (
         <div className="swatches" style={{ marginTop: 4 }}>
           {palette.map((c, i) => (
-            <button key={c + i} style={{ background: c }} title={c} className={c === value.color ? 'on' : ''} onClick={() => onChange({ ...value, color: c })} />
+            <button key={c + i} style={{ background: c }} aria-label={c} className={c === value.color ? 'on' : ''} onClick={() => onChange({ ...value, color: c })} />
           ))}
         </div>
       )}
@@ -177,7 +118,7 @@ export function Confirm({
   return (
     <button
       className={className}
-      title={title}
+      aria-label={armed ? confirmLabel : title}
       style={armed ? { background: 'var(--bad)', color: '#fff', borderColor: 'var(--bad)' } : undefined}
       onClick={() => {
         if (armed) {

@@ -1,3 +1,4 @@
+import { panelPreferences } from '../lib/preferences';
 import { produce, setAutoFreeze } from 'immer';
 import { create } from 'zustand';
 import { ALL_BUILTIN, defaultElev, defaultMount } from '../catalog/products';
@@ -74,6 +75,8 @@ interface State {
   projectList: { id: string; name: string; t: number }[];
   mode: AppMode;
   view: ViewMode;
+  walkReturn: ViewMode;
+  focusMode: boolean;
   theme: ThemeMode;
   selection: string[];
   placing: { productId: string; params?: PlacedItem['params']; dims?: PlacedItem['dims'] } | null;
@@ -113,6 +116,9 @@ interface State {
   /** quiet = automatic change (thumbnail) that alone shouldn't count as an edit to upload */
   mutate: (fn: (p: Project) => void, history?: boolean, quiet?: boolean) => void;
   mutateVersion: (fn: (v: Version, p: Project) => void, history?: boolean) => void;
+  /** Mutations stay live on canvas, but only the final value reaches history and persistence. */
+  beginEdit: () => (cancel?: boolean) => void;
+  finishEdit: (cancel?: boolean) => void;
   checkpoint: () => void;
   undo: () => void;
   redo: () => void;
@@ -212,6 +218,9 @@ let initStarted = false;
 const knownServerName = new Map<string, string>();
 
 export const useStore = create<State>((set, get) => {
+  let edit: { project: Project; selection: string[] } | null = null;
+  // A save queued before a drag/keystroke must never publish the unconfirmed preview.
+  const committed = () => edit?.project ?? get().project;
   const persist = (quiet = false) => {
     if (!quiet) editPending = true;
     if (saveTimer) clearTimeout(saveTimer);
@@ -226,7 +235,7 @@ export const useStore = create<State>((set, get) => {
   };
   const saveNow = async () => {
     saveTimer = null;
-    const p = get().project;
+    const p = committed();
     if (!p) return;
     const edited = editPending;
     editPending = false;
@@ -268,7 +277,7 @@ export const useStore = create<State>((set, get) => {
   /** Replace the open project with a newer copy (from the server) without touching undo of others. */
   const adopt = (p: Project) => {
     registerProducts([p]);
-    if (get().project?.id !== p.id) return;
+    if (get().project?.id !== p.id || edit || editPending) return;
     open(p);
   };
 
@@ -307,6 +316,7 @@ export const useStore = create<State>((set, get) => {
       p = applyBlobMap(p, map);
       await localSaveProject(p);
       const cur = get().project;
+      if (edit?.project.id === p.id) edit.project = applyBlobMap(edit.project, map);
       if (cur?.id === p.id) set({ project: applyBlobMap(cur, map) });
     }
     const meta = await getSync(p.id);
@@ -355,6 +365,8 @@ export const useStore = create<State>((set, get) => {
     await localSaveProject(merged);
     const cur = get().project;
     if (cur?.id === p.id) {
+      // Keep cancellation and undo based on the newly merged server copy.
+      if (edit?.project.id === p.id) edit.project = merge3(p, edit.project, merged).merged;
       // edits made while this was in flight are merged on top
       if (cur !== p && !sameSyncContent(cur, p)) {
         const again = merge3(p, cur, merged).merged;
@@ -378,7 +390,7 @@ export const useStore = create<State>((set, get) => {
       pushAgain = true;
       return;
     }
-    const p = get().project;
+    const p = committed();
     if (!p) return;
     pushing = true;
     set({ saveState: 'saving' });
@@ -390,7 +402,7 @@ export const useStore = create<State>((set, get) => {
       out = { res: 'error', retryable: true };
     }
     pushing = false;
-    const cur = get().project;
+    const cur = committed();
     const syncedBase = peekSync(p.id)?.base;
     const changed = !!cur && cur.id === p.id && out.res === 'ok' && (!syncedBase || !sameSyncContent(cur, syncedBase));
     if (changed) await markDirty(p.id);
@@ -443,7 +455,7 @@ export const useStore = create<State>((set, get) => {
       }
       if (loc && m?.etag === r.etag) continue;
       const g = await srvGet(r.id);
-      if (!g) continue;
+      if (!g || edit?.project.id === r.id || (editPending && get().project?.id === r.id)) continue;
       await localSaveProject(g.project);
       await setSync(r.id, { etag: g.etag, dirty: false, base: g.project });
       adopt(g.project);
@@ -477,7 +489,7 @@ export const useStore = create<State>((set, get) => {
   /** Called when the tab comes back / periodically: pick up edits made on other devices. */
   const pullRemote = async (full: boolean, force = false) => {
     const p = get().project;
-    if (!serverOn || !p || pushing || pulling || pushTimer || saveTimer || peekSync(p.id)?.dirty) return;
+    if (edit || !serverOn || !p || pushing || pulling || pushTimer || saveTimer || peekSync(p.id)?.dirty) return;
     const now = Date.now();
     if (!force && now - lastPullAt < PULL_COOLDOWN_MS) return;
     pulling = true;
@@ -492,7 +504,7 @@ export const useStore = create<State>((set, get) => {
       const m = await getSync(p.id);
       if (etag === '' || etag === m?.etag) return;
       const g = await srvGet(p.id);
-      if (!g || get().project?.id !== p.id || peekSync(p.id)?.dirty || saveTimer) return;
+      if (edit || !g || get().project?.id !== p.id || peekSync(p.id)?.dirty || saveTimer) return;
       knownServerName.set(g.project.id, g.project.name);
       await localSaveProject(g.project);
       await setSync(p.id, { etag: g.etag, dirty: false, base: g.project });
@@ -533,6 +545,11 @@ export const useStore = create<State>((set, get) => {
 
   const commit = (next: Project, history: boolean, quiet = false) => {
     const prev = get().project;
+    if (prev === next) return;
+    if (edit) {
+      if (!quiet) set({ project: next });
+      return;
+    }
     next.updatedAt = Date.now();
     if (history && prev) {
       const past = [...get().past, prev].slice(-120);
@@ -541,6 +558,7 @@ export const useStore = create<State>((set, get) => {
     persist(quiet);
   };
 
+  const panels = panelPreferences();
   const initialTheme = readInitialTheme();
   applyTheme(initialTheme);
 
@@ -550,6 +568,8 @@ export const useStore = create<State>((set, get) => {
     projectList: [],
     mode: 'layout',
     view: '3d',
+    walkReturn: '3d',
+    focusMode: false,
     theme: initialTheme,
     selection: [],
     placing: null,
@@ -565,8 +585,8 @@ export const useStore = create<State>((set, get) => {
     gate: 'checking',
     toast: null,
     panel: 'inspect',
-    leftOpen: true,
-    rightOpen: true,
+    leftOpen: panels.left,
+    rightOpen: panels.right,
     compareIds: [],
     shotRequest: 0,
 
@@ -663,7 +683,16 @@ export const useStore = create<State>((set, get) => {
     },
 
     setMode: (m) => set({ mode: m, placing: null, measure: false }),
-    setView: (v) => set({ view: v }),
+    setView: (v) => {
+      const { view } = get();
+      if (view === v) return;
+      if (v === 'walk' || v === 'mood') {
+        get().cancelPlacing();
+        set({ measure: false });
+      }
+      if (v === 'walk') set({ walkReturn: view === 'mood' ? '3d' : view });
+      set({ view: v });
+    },
     setTheme: (t) => {
       applyTheme(t);
       set({ theme: t });
@@ -695,11 +724,34 @@ export const useStore = create<State>((set, get) => {
         }
       }, history);
     },
+    beginEdit: () => {
+      get().finishEdit();
+      const { project, selection } = get();
+      if (!project) return () => {};
+      const session = { project, selection };
+      edit = session;
+      // A delayed pointerup / blur from an older control cannot finish a newer gesture.
+      return (cancel) => { if (edit === session) get().finishEdit(cancel); };
+    },
+    finishEdit: (cancel = false) => {
+      if (!edit) return;
+      const { project: before, selection } = edit;
+      const { project, past } = get();
+      edit = null;
+      if (!project || project.id !== before.id) return;
+      if (cancel || project === before || sameSyncContent(before, project)) {
+        set({ project: before, ...(cancel ? { selection } : {}) });
+        return;
+      }
+      set({ project: { ...project, updatedAt: Date.now() }, past: [...past, before].slice(-120), future: [] });
+      persist();
+    },
     checkpoint: () => {
       const p = get().project;
       if (p) set({ past: [...get().past, p].slice(-120), future: [] });
     },
     undo: () => {
+      if (edit) return get().finishEdit(true);
       const { past, project, future } = get();
       if (!past.length || !project) return;
       const prev = past[past.length - 1];
@@ -707,6 +759,7 @@ export const useStore = create<State>((set, get) => {
       persist();
     },
     redo: () => {
+      if (edit) return get().finishEdit(true);
       const { past, project, future } = get();
       if (!future.length || !project) return;
       set({ project: future[0], past: [...past, project], future: future.slice(1) });
@@ -801,6 +854,7 @@ export const useStore = create<State>((set, get) => {
       set({ selection: [id], placingPerson: null, panel: 'inspect' });
     },
     setActiveVersion: (id) => {
+      get().finishEdit();
       if (get().project?.activeVersionId === id) return;
       useScene.getState().captureThumb?.();
       get().mutate(
@@ -848,6 +902,7 @@ export const useStore = create<State>((set, get) => {
       });
     },
     switchProject: async (id) => {
+      get().finishEdit();
       await flushLocal();
       const prev = get().project;
       if (serverOn && prev && prev.id !== id && peekSync(prev.id)?.dirty) {
@@ -891,6 +946,7 @@ export const useStore = create<State>((set, get) => {
       open(p);
     },
     newProject: (name, kind) => {
+      get().finishEdit();
       const cur = get().project;
       const p: Project = kind === 'copy' && cur ? { ...(JSON.parse(JSON.stringify(cur)) as Project), id: uid('prj'), name, createdAt: Date.now() } : blankProject(name);
       set({ project: p, selection: [], past: [], future: [], mode: kind === 'blank' ? 'plan' : 'layout' });
@@ -917,12 +973,14 @@ export const useStore = create<State>((set, get) => {
       }
     },
     importProject: (p) => {
+      get().finishEdit();
       const q = { ...p, id: get().projectList.some((x) => x.id === p.id) ? uid('prj') : p.id, updatedAt: Date.now() };
       registerProducts([q]);
       set({ project: withOwnProducts(q), selection: [], past: [], future: [] });
       persist();
     },
     replaceProject: async (p) => {
+      get().finishEdit();
       await flushLocal();
       const q: Project = withOwnProducts({ ...p, updatedAt: Date.now() });
       registerProducts([q]);

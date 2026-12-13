@@ -1,3 +1,4 @@
+import { Presence, useDialog } from './Chrome';
 import { ExternalLink, Frame, Heart, ImagePlus, Link2, Palette, Trash2, X } from 'lucide-react';
 import { useEffect, useMemo, useRef, useState } from 'react';
 import { uid } from '../lib/geometry';
@@ -199,10 +200,10 @@ export function Moodboard({ compact = false }: { compact?: boolean }) {
               ))}
             </select>
           )}
-          <button className="btn-primary" onClick={() => fileRef.current?.click()} title="이미지 추가">
+          <button className="btn-primary" onClick={() => fileRef.current?.click()} aria-label="이미지 추가">
             <ImagePlus size={13} /> {compact ? '' : '이미지 추가'}
           </button>
-          <button className="btn-secondary" onClick={() => setShowUrl((x) => !x)} title="URL 추가">
+          <button className="btn-secondary" onClick={() => setShowUrl((x) => !x)} aria-label="URL 추가">
             <Link2 size={13} /> {compact ? '' : 'URL'}
           </button>
           <input ref={fileRef} type="file" accept="image/*" multiple hidden onChange={(e) => e.target.files && addFiles(e.target.files)} />
@@ -237,7 +238,7 @@ export function Moodboard({ compact = false }: { compact?: boolean }) {
           <button className={'btn-xs' + (target === 'wall' ? ' on' : '')} onClick={() => setTarget('wall')}>
             벽지
           </button>
-          <button className={'btn-xs' + (target === 'item' ? ' on' : '')} onClick={() => setTarget('item')} disabled={!selItem} title={selItem ? selItem.label || selProd?.name : '가구를 선택하세요'}>
+          <button className={'btn-xs' + (target === 'item' ? ' on' : '')} onClick={() => setTarget('item')} disabled={!selItem} data-reason="가구를 먼저 선택하세요" data-tip={selItem?.label || selProd?.name || '선택 가구에 적용'}>
             {selItem ? (selItem.label || selProd?.name || '선택 가구').slice(0, 10) : '선택 가구'}
           </button>
         </div>
@@ -259,7 +260,7 @@ export function Moodboard({ compact = false }: { compact?: boolean }) {
         ))}
       </div>
 
-      {light && (
+      <Presence>{light && (
         <Lightbox
           r={light}
           update={update}
@@ -271,7 +272,7 @@ export function Moodboard({ compact = false }: { compact?: boolean }) {
           onDelete={() => removeRef(light.id)}
           onClose={() => setLightId(null)}
         />
-      )}
+      )}</Presence>
     </div>
   );
 }
@@ -308,7 +309,7 @@ function MoodCard({
             )}
             {r.note && <div className="mood-cap-note">{r.note}</div>}
           </div>
-          <button className="icon-xs danger" title="삭제" onClick={onDelete}>
+          <button className="icon-xs danger" aria-label="삭제" onClick={onDelete}>
             <Trash2 size={13} />
           </button>
         </div>
@@ -326,13 +327,13 @@ function MoodCard({
         )}
         <span className="mood-zone-badge">{zoneOf(r)}</span>
         <div className="mood-img-actions" onClick={(e) => e.stopPropagation()}>
-          <button className={'mood-float-btn' + (r.favorite ? ' fav-on' : '')} title="즐겨찾기" onClick={() => update(r.id, (x) => (x.favorite = !x.favorite))}>
+          <button className={'mood-float-btn' + (r.favorite ? ' fav-on' : '')} aria-label="즐겨찾기" onClick={() => update(r.id, (x) => (x.favorite = !x.favorite))}>
             <Heart size={13} fill={r.favorite ? 'currentColor' : 'none'} />
           </button>
-          <button className="mood-float-btn" title="벽에 액자로 걸기" onClick={onFrame}>
+          <button className="mood-float-btn" aria-label="벽에 액자로 걸기" onClick={onFrame}>
             <Frame size={13} />
           </button>
-          <button className="mood-float-btn danger" title="삭제" onClick={onDelete}>
+          <button className="mood-float-btn danger" aria-label="삭제" onClick={onDelete}>
             <Trash2 size={13} />
           </button>
         </div>
@@ -341,7 +342,7 @@ function MoodCard({
       {r.palette && r.palette.length > 0 && (
         <div className="mood-swatch-strip-bar">
           {r.palette.slice(0, 5).map((c) => (
-            <button key={c} className="mood-swatch-seg" style={{ background: c }} title={`${c.toUpperCase()} 적용`} aria-label={`${c} 적용`} onClick={() => onApply(c)} />
+            <button key={c} className="mood-swatch-seg" style={{ background: c }} data-tip={`${c.toUpperCase()} 적용`} aria-label={`${c} 적용`} onClick={() => onApply(c)} />
           ))}
         </div>
       )}
@@ -373,15 +374,11 @@ function Lightbox({
 }) {
   const src = useImageUrl(r);
   const notify = useStore((s) => s.notify);
-  useEffect(() => {
-    const k = (e: KeyboardEvent) => e.key === 'Escape' && onClose();
-    window.addEventListener('keydown', k);
-    return () => window.removeEventListener('keydown', k);
-  }, [onClose]);
+  const dialog = useDialog(onClose);
 
   return (
     <div className="modal-backdrop" onPointerDown={(e) => e.target === e.currentTarget && onClose()}>
-      <div className="modal-card modal-xl">
+      <div ref={dialog} role="dialog" aria-modal="true" aria-label="레퍼런스 상세" tabIndex={-1} className="modal-card modal-xl">
         <div className="modal-header">
           <div>
             <h3>{r.title || '레퍼런스 상세'}</h3>
@@ -433,7 +430,7 @@ function Lightbox({
                 <div className="mood-palette-bar">
                   {r.palette.slice(0, 5).map((c) => (
                     <div key={c} className="palette-chip-wrap">
-                      <button className="palette-chip" style={{ background: c }} title={`${c} 적용`} onClick={() => onApply(c)} />
+                      <button className="palette-chip" style={{ background: c }} aria-label={`${c} 적용`} onClick={() => onApply(c)} />
                       <span className="palette-hex mono">{c.toUpperCase()}</span>
                     </div>
                   ))}

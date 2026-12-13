@@ -143,13 +143,13 @@ export function CatalogPanel({
           <button
             className={'btn-icon-sq' + (showUrlForm ? ' on' : '')}
             onClick={() => setShowUrlForm((x) => !x)}
-            title="판매 페이지 링크로 후보 불러오기"
+            data-tip="판매 페이지 링크로 후보 불러오기"
             aria-label="판매 링크 불러오기"
             aria-pressed={showUrlForm}
           >
             <Link2 size={14} />
           </button>
-          <button className="btn-icon-sq" onClick={() => onCustom()} title="구매 후보 직접 등록" aria-label="후보 직접 등록">
+          <button className="btn-icon-sq" onClick={() => onCustom()} data-tip="구매 후보 직접 등록" aria-label="후보 직접 등록">
             <Plus size={14} />
           </button>
         </div>
@@ -204,7 +204,7 @@ export function CatalogPanel({
               className={'seg-btn' + (origin === o.id ? ' on' : '')}
               aria-pressed={origin === o.id}
               onClick={() => setOrigin(o.id)}
-              title={o.id === 'preset' ? '앱에 미리 들어 있던 가구' : o.id === 'mine' ? '직접 등록하거나 링크로 불러온 가구' : undefined}
+              aria-label={o.id === 'preset' ? '앱에 미리 들어 있던 가구' : o.id === 'mine' ? '직접 등록하거나 링크로 불러온 가구' : undefined}
             >
               {o.label} <span className="mono">{originCount[o.id]}</span>
             </button>
@@ -235,7 +235,7 @@ export function CatalogPanel({
             className={'cat-star-btn' + (cat === 'star' ? ' on' : '')}
             aria-pressed={cat === 'star'}
             onClick={() => setCat(cat === 'star' ? 'all' : 'star')}
-            title="즐겨찾기 후보만 보기"
+            aria-label="즐겨찾기 후보만 보기"
           >
             <Star size={12} fill={cat === 'star' ? 'currentColor' : 'none'} />
             <span className="mono">{shortlist.length}</span>
@@ -295,7 +295,7 @@ export function CatalogPanel({
                 </div>
                 <button
                   className={'tile-star' + (starred ? ' on' : '')}
-                  title={starred ? '후보에서 빼기' : '후보에 담기'}
+                  data-tip={starred ? '후보에서 빼기' : '후보에 담기'}
                   aria-label={`${p.name} ${starred ? '후보에서 빼기' : '후보에 담기'}`}
                   aria-pressed={starred}
                   onClick={(e) => {
@@ -312,21 +312,21 @@ export function CatalogPanel({
                       e.stopPropagation();
                       handlePlace(p.id);
                     }}
-                    title={isPlacing ? '배치 취소' : '배치하기 (클릭 후 원하는 위치에 놓기)'}
+                    aria-label={isPlacing ? '배치 취소' : '배치하기 (클릭 후 원하는 위치에 놓기)'}
                   >
                     <Plus size={12} /> {isPlacing ? '배치 중' : '배치'}
                   </button>
                   <div className="tile-mini-acts" onClick={(e) => e.stopPropagation()}>
-                    <a className="tile-mini-btn" href={productSearchUrl(p)} target="_blank" rel="noreferrer" title="판매처 보기" aria-label="판매처 보기">
+                    <a className="tile-mini-btn" href={productSearchUrl(p)} target="_blank" rel="noreferrer" data-tip="판매처 보기" aria-label="판매처 보기">
                       <ExternalLink size={12} />
                     </a>
-                    <button className="tile-mini-btn" title={p.custom ? '수정' : '치수·색 수정해 내 후보 만들기'} aria-label="수정" onClick={() => onCustom(p)}>
+                    <button className="tile-mini-btn" data-tip={p.custom ? '수정' : '치수·색 수정해 내 후보 만들기'} aria-label="수정" onClick={() => onCustom(p)}>
                       <Pencil size={12} />
                     </button>
                     {p.custom && (
                       <button
                         className="tile-mini-btn danger"
-                        title="후보 삭제"
+                        data-tip="후보 삭제"
                         aria-label="삭제"
                         onClick={() => {
                           mutate((d) => {

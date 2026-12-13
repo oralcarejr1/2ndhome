@@ -29,7 +29,7 @@ export function LoginScreen() {
         type="button"
         className="login-theme-btn"
         onClick={toggleTheme}
-        title={theme === 'dark' ? '라이트 모드로 전환' : '다크 모드로 전환'}
+        data-tip={theme === 'dark' ? '라이트 모드로 전환' : '다크 모드로 전환'}
         aria-label="테마 전환"
       >
         {theme === 'dark' ? <Sun size={15} /> : <Moon size={15} />}
@@ -50,7 +50,7 @@ export function LoginScreen() {
         <p>비밀번호를 입력하면 들어갈 수 있어요. 이 기기에서는 120일 동안 유지됩니다.</p>
         <label htmlFor="pw">비밀번호</label>
         <input id="pw" className="inp" type="password" autoComplete="current-password" autoFocus value={pw} onChange={(e) => setPw(e.target.value)} />
-        <button className="btn-primary" type="submit" disabled={busy || !pw}>
+        <button className="btn-primary" type="submit" disabled={busy || !pw} data-reason={busy ? '확인 중입니다' : '비밀번호를 입력하세요'}>
           <Lock size={14} /> {busy ? '확인 중…' : '들어가기'}
         </button>
         {err && (
