@@ -941,12 +941,12 @@ function useKeys(planEditActive: boolean) {
         if (e.key === '-') return requestCamera('zoom', { f: 1.25 });
       }
       if (mod && e.code !== 'KeyD') return;
-      if (s.placing && (e.key === 'r' || e.key === 'R')) {
+      if (s.placing && e.code === 'KeyR') {
         e.preventDefault();
         refreshPlacement(e.shiftKey ? 90 : -90);
         return;
       }
-      if (planEditRef.current) return;
+      if (planEditRef.current || s.placing || s.placingPerson || s.measure) return;
       const sel = s.selection;
       if (!sel.length || s.view === 'walk') return;
       if (e.key === 'Delete' || e.key === 'Backspace') {
@@ -954,7 +954,7 @@ function useKeys(planEditActive: boolean) {
         s.removeSelected();
         return;
       }
-      if (mod && e.key.toLowerCase() === 'd') {
+      if (mod && e.code === 'KeyD') {
         e.preventDefault();
         s.duplicateSelected();
         return;

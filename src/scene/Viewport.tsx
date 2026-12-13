@@ -476,10 +476,8 @@ interface DragState {
   kind: 'move' | 'rotate';
   pointerId: number;
   pointerType: string;
-  ids: string[];
-  start: Map<string, { x: number; z: number; y: number; rot: number }>;
   startScreen: [number, number];
-  anchor: Vec2;
+  origin: Pick<PlacedItem, 'x' | 'z' | 'y' | 'rot'>;
   offset: Vec2;
   primary: string;
   mount: 'floor' | 'wall' | 'ceiling' | 'surface';
@@ -709,7 +707,6 @@ function Interaction({ project }: { project: Project; version: Version }) {
           const move = d.move = startTranslation(d.primary, !!d.duplicate);
           if (!move) return releaseDrag();
           d.primary = move.id;
-          d.ids = move.ids;
         }
         setScene({ dragging: true });
         el.style.cursor = 'grabbing';
@@ -717,7 +714,7 @@ function Interaction({ project }: { project: Project; version: Version }) {
 
       const v = activeVersion(useStore.getState().project)!;
       if (d.kind === 'rotate') {
-        const it0 = d.start.get(d.primary)!;
+        const it0 = d.origin;
         const p = planeHit(it0.y);
         if (!p) return;
         const ang = rad2deg(Math.atan2(p[0] - it0.x, p[1] - it0.z));
@@ -732,20 +729,20 @@ function Interaction({ project }: { project: Project; version: Version }) {
       const move = d.move!;
       const item = v.items.find((i) => i.id === d.primary);
       const prod = item ? getProduct(item.productId, s.project) : null;
-      if (item && prod && d.ids.length === 1 && !held.free && !e.shiftKey) {
+      if (item && prod && move.ids.length === 1 && !held.free && !e.shiftKey) {
         if (d.mount === 'wall') {
           const w = wallPlace(effectiveItemDims(item, prod));
           if (w) {
-            s.updateItems(d.ids, (it) => Object.assign(it, w), false);
+            s.updateItems(move.ids, (it) => Object.assign(it, w), false);
             return;
           }
         }
         if (d.mount === 'surface') {
-          const sp = surfacePlace([...d.ids, ...(move.stack?.riders ?? [])]);
+          const sp = surfacePlace([...move.ids, ...(move.stack?.riders ?? [])]);
           setScene({ stackOn: itemName(s.project, sp?.id) });
           const floor = planeHit(0);
           const p = sp ?? (floor ? { x: floor[0], z: floor[1], y: 0 } : null);
-          if (p) s.updateItems(d.ids, (it) => {
+          if (p) s.updateItems(move.ids, (it) => {
             it.x = snapTo(p.x, s.snap.grid);
             it.z = snapTo(p.z, s.snap.grid);
             it.y = p.y;
@@ -777,7 +774,7 @@ function Interaction({ project }: { project: Project; version: Version }) {
 
     const onUp = (e: PointerEvent) => {
       activePointers.current.delete(e.pointerId);
-      // 2-step click/tap-to-select for unselected items (allows orbiting when dragged instead of tapped)
+      // Unselected touch targets and locked pieces allow camera gestures until a tap is confirmed.
       const pc = pendingClick.current;
       if (pc && pc.pointerId === e.pointerId) {
         pendingClick.current = null;
@@ -866,7 +863,7 @@ function Interaction({ project }: { project: Project; version: Version }) {
     };
   }, [gl, project.id, project.activeVersionId, view]);
 
-  // start drag / click selection (called by items)
+  // Movement starts after the threshold. The shared translation code resolves groups and locked pieces.
   useEffect(() => {
     interactionApi.queueSelect = (ids, sx, sy, pointerId, pointerType, additive) => {
       if (activePointers.current.size >= 2) return;
@@ -879,23 +876,9 @@ function Interaction({ project }: { project: Project; version: Version }) {
       const v = activeVersion(s.project)!;
       const native = e.nativeEvent as PointerEvent;
       setRay(native);
-      let ids = s.selection.includes(id) ? s.selection : [id];
-      if (!isPerson) {
-        const it = v.items.find((i) => i.id === id);
-        if (it?.groupId && !native.shiftKey) ids = Array.from(new Set([...ids, ...v.items.filter((i) => i.groupId === it.groupId).map((i) => i.id)]));
-      }
-      const movable = ids.filter((x) => {
-        const it = v.items.find((i) => i.id === x);
-        return it ? !it.locked : v.people.some((h) => h.id === x);
-      });
-      if (!movable.includes(id)) return;
-      const start = new Map<string, { x: number; z: number; y: number; rot: number }>();
-      for (const x of movable) {
-        const it = v.items.find((i) => i.id === x) ?? (v.people.find((h) => h.id === x) as unknown as PlacedItem);
-        if (it) start.set(x, { x: it.x, z: it.z, y: it.y, rot: it.rot });
-      }
-      const prim = start.get(id)!;
       const item = v.items.find((i) => i.id === id);
+      const prim = item ?? v.people.find((person) => person.id === id);
+      if (!prim || item?.locked) return;
       const prod = item ? getProduct(item.productId, s.project) : null;
       const mount = item && prod && s.project ? effectiveMount(item, prod, s.project.plan.ceiling) : 'floor';
       const planeY = mount === 'ceiling' || prim.y > 1 ? prim.y : 0;
@@ -904,10 +887,8 @@ function Interaction({ project }: { project: Project; version: Version }) {
         kind: 'move',
         pointerId: native.pointerId,
         pointerType: native.pointerType,
-        ids: movable,
-        start,
+        origin: prim,
         startScreen: [native.clientX, native.clientY],
-        anchor: hp,
         offset: [prim.x - hp[0], prim.z - hp[1]],
         primary: id,
         mount,
@@ -934,10 +915,8 @@ function Interaction({ project }: { project: Project; version: Version }) {
         kind: 'rotate',
         pointerId: native.pointerId,
         pointerType: native.pointerType,
-        ids: [id],
-        start: new Map([[id, { x: it.x, z: it.z, y: it.y, rot: it.rot }]]),
+        origin: it,
         startScreen: [native.clientX, native.clientY],
-        anchor: p,
         offset: [0, 0],
         primary: id,
         mount: 'floor',
@@ -1018,6 +997,7 @@ const ItemNode = memo(function ItemNode({
   const { gl } = useThree();
   const dims = effectiveItemDims(it, prod);
   const [hovered, setHovered] = useState(false);
+  const focused = useStore((s) => s.focusMode);
   const hover = hovered && !walk && !busy;
   return (
     <group
@@ -1028,7 +1008,7 @@ const ItemNode = memo(function ItemNode({
         if (walk || busy || useScene.getState().dragging) return;
         e.stopPropagation();
         setHovered(true);
-        gl.domElement.style.cursor = sel && !it.locked ? 'grab' : 'pointer';
+        gl.domElement.style.cursor = it.locked ? 'pointer' : 'grab';
       }}
       onPointerOut={() => {
         setHovered(false);
@@ -1055,8 +1035,8 @@ const ItemNode = memo(function ItemNode({
       )}
       <OutlineBox w={dims.w} d={dims.d} h={dims.h}
         color={sel ? (it.locked ? '#8a847c' : '#2f6fed') : hover ? '#7099d1' : bad ? '#e5484d' : '#f08c00'}
-        opacity={walk ? 0 : sel ? 1 : hover ? 0.7 : bad || warn ? 0.9 : 0} />
-      {sel && !walk && <Footprint w={dims.w} d={dims.d} color="#2f6fed" y={-it.y + 0.8} />}
+        opacity={walk || focused ? 0 : sel ? 1 : hover ? 0.7 : bad || warn ? 0.9 : 0} />
+      {sel && !walk && !focused && <Footprint w={dims.w} d={dims.d} color="#2f6fed" y={-it.y + 0.8} />}
     </group>
   );
 });
@@ -1097,12 +1077,13 @@ function Items({ project, version, issues }: { project: Project; version: Versio
 
 function People({ project, version }: { project: Project; version: Version }) {
   const selection = useStore((s) => s.selection);
+  const focused = useStore((s) => s.focusMode);
   const busy = useStore((s) => !!(s.placing || s.placingPerson || s.measure));
   const walk = useStore((s) => s.view === 'walk');
   return (
     <>
       {version.people.map((h) => (
-        <PersonNode key={h.id} h={h} project={project} selected={selection.includes(h.id)} busy={busy} walk={walk} />
+        <PersonNode key={h.id} h={h} project={project} selected={!focused && selection.includes(h.id)} busy={busy} walk={walk} />
       ))}
     </>
   );
@@ -1183,7 +1164,7 @@ function SelectionOverlay({ project, version }: { project: Project; version: Ver
               if (!useScene.getState().dragging) gl.domElement.style.cursor = '';
             }}
             onPointerDown={(e) => {
-              if (e.button !== 0) return;
+              if (e.button !== 0 || held.pan) return;
               e.stopPropagation();
               interactionApi.startRotate(e, it.id);
             }}
@@ -1210,7 +1191,7 @@ function SelectionOverlay({ project, version }: { project: Project; version: Ver
               if (!useScene.getState().dragging) gl.domElement.style.cursor = '';
             }}
             onPointerDown={(e) => {
-              if (e.button !== 0) return;
+              if (e.button !== 0 || held.pan) return;
               e.stopPropagation();
               interactionApi.startRotate(e, it.id);
             }}
@@ -1514,6 +1495,8 @@ export function Viewport() {
   const theme = useStore((s) => s.theme);
   const moving = useScene((s) => !!s.moveOrigin);
   const version = activeVersion(project);
+  const focused = useStore((s) => s.focusMode);
+  const toolActive = useStore((s) => !!(s.placing || s.placingPerson || s.measure));
   const projection = useRef<ProjectPoint>(() => [0, 0]);
   const editing = view === '3d' || view === 'top';
   const { issues, collisions } = useMemo(() => project && version
@@ -1568,14 +1551,14 @@ export function Viewport() {
             <SelectionProjection project={project} version={version} projection={projection} />
             <Items project={project} version={version} issues={issues} />
             {show.people && view !== 'walk' && <People project={project} version={version} />}
-            <SelectionOverlay project={project} version={version} />
+            {!focused && !toolActive && <SelectionOverlay project={project} version={version} />}
             <ClearanceZones project={project} version={version} />
             <HeatmapLayer project={project} version={version} />
             {show.collisions && collisions.map((c) => <Intersection key={c.ids.join(':')} collision={c} />)}
             <GhostLayer project={project} />
-            <Measures />
+            {!focused && <Measures />}
             <WalkTargetMarker />
-            {!moving && <Labels project={project} version={version} />}
+            {!moving && !focused && <Labels project={project} version={version} />}
             <PlaneCatcher />
             <FloorGrid project={project} />
           </group>

@@ -119,6 +119,7 @@ export function PlanEditor({
   const notify = useStore((s) => s.notify);
   const placing = useStore((s) => s.placing);
   const placingPerson = useStore((s) => s.placingPerson);
+  const focused = useStore((s) => s.focusMode);
   const showCollisions = useStore((s) => s.show.collisions);
   const ghost = useScene((s) => s.ghost);
   const P = PLAN_PALETTE[theme];
@@ -1057,7 +1058,7 @@ export function PlanEditor({
           {[...furniture]
             .sort((a, b) => (a.prod.model === 'rug' ? -1 : 0) - (b.prod.model === 'rug' ? -1 : 0) || a.y0 - b.y0)
             .map((r) => {
-              const on = selection.includes(r.it.id);
+              const on = !focused && selection.includes(r.it.id);
               const iss = issues.get(r.it.id);
               const bad = showCollisions && !!iss?.some((x) => x.level === 'bad' && !x.other);
               const warn = showCollisions && !bad && !!iss?.some((x) => x.level === 'warn');
@@ -1077,7 +1078,7 @@ export function PlanEditor({
                     strokeDasharray={r.prod.mount === 'ceiling' || r.y0 > 120 ? `${4 * px} ${3 * px}` : undefined}
                     style={{ pointerEvents: tool === 'furn' ? 'auto' : 'none', cursor: tool === 'furn' && !r.it.locked ? 'grab' : undefined }}
                   />
-                  {r.it.locked && (
+                  {!focused && r.it.locked && (
                     <Lock x={c[0] - px * 6} y={c[1] - px * 24} width={12 * px} height={12 * px} color={P.furnText} pointerEvents="none" />
                   )}
                   {!moving && (big || on) && (
@@ -1110,7 +1111,7 @@ export function PlanEditor({
           ))}
 
           {/* 2D Rotation handle for single selected unlocked item */}
-          {!moving && singleSelFurn &&
+          {!focused && !moving && !placing && !placingPerson && singleSelFurn &&
             (() => {
               const it = singleSelFurn.it;
               const stemBase = localToWorld(it.x, it.z, it.rot, 0, singleSelFurn.d / 2);

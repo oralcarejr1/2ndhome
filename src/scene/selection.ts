@@ -71,6 +71,7 @@ export function useCanvasSelection(el: CanvasElement | null, handlers: Handlers)
   useEffect(() => {
     if (!el) return;
     let start: PointerEvent | null = null;
+    let pressed: PointerEvent | null = null;
     let right: PointerEvent | null = null;
     let lastClick: { x: number; y: number; time: number; id: string } | null = null;
     const ready = () => {
@@ -95,7 +96,9 @@ export function useCanvasSelection(el: CanvasElement | null, handlers: Handlers)
       useScene.getState().set({ menu: { x: e.clientX, y: e.clientY, hits } });
     };
     const down = (e: PointerEvent) => {
+      pressed = null;
       if (!ready()) return;
+      if (e.button === 0) pressed = e;
       right = e.button === 2 ? e : null;
       if (e.button !== 0 || !e.shiftKey || latest.current.hits(e).length || (e.target as Element).closest('[data-k]')) return;
       start = e;
@@ -133,8 +136,9 @@ export function useCanvasSelection(el: CanvasElement | null, handlers: Handlers)
       e.stopPropagation();
       cancel();
     };
+    const wasTap = (e: MouseEvent) => pressed && Math.hypot(e.clientX - pressed.clientX, e.clientY - pressed.clientY) < dragThreshold(pressed.pointerType);
     const click = (e: MouseEvent) => {
-      if (!ready() || e.button || e.shiftKey || e.altKey || e.detail === 2 || (e.target as Element).closest('[data-k="frot"]')) return;
+      if (!wasTap(e) || !ready() || e.button || e.shiftKey || e.altKey || e.detail === 2 || (e.target as Element).closest('[data-k="frot"]')) return;
       const ids = latest.current.hits(e);
       if (ids.length < 2) { lastClick = null; return; }
       const now = performance.now();
@@ -144,7 +148,7 @@ export function useCanvasSelection(el: CanvasElement | null, handlers: Handlers)
       lastClick = { x: e.clientX, y: e.clientY, time: now, id: ids[next] };
     };
     const dbl = (e: MouseEvent) => {
-      if (!ready() || e.button || e.shiftKey || e.altKey || (e.target as Element).closest('[data-k="frot"]')) return;
+      if (!wasTap(e) || !ready() || e.button || e.shiftKey || e.altKey || (e.target as Element).closest('[data-k="frot"]')) return;
       const [id] = latest.current.hits(e);
       if (id) {
         useStore.getState().select(linkedIds(id));

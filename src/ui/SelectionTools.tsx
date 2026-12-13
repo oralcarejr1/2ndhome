@@ -112,7 +112,7 @@ export function SelectionTools({ visible, inspectorOpen, onToggleInspector, nudg
     ...controls, nudge, inspector, remove,
   ] : [
     { label: '전체 보기', icon: Maximize, run: () => requestCamera('iso'), key: '0' },
-    { label: '가구 모두 선택', icon: Scan, run: () => s.select(visibleIds), reason: !visibleIds.length ? '배치한 가구가 없습니다' : undefined },
+    { label: '가구 모두 선택', icon: Scan, key: '⌘/Ctrl A', run: () => s.select(visibleIds), reason: !visibleIds.length ? '배치한 가구가 없습니다' : undefined },
     { label: '실행 취소', icon: Undo2, key: '⌘/Ctrl Z', run: s.undo, reason: !canUndo ? '되돌릴 작업이 없습니다' : undefined },
     inspector,
   ];

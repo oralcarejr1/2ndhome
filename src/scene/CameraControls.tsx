@@ -5,7 +5,7 @@ import * as THREE from 'three';
 import { framing, wheelGesture } from '../lib/camera';
 import { bboxOf, clamp, deg2rad } from '../lib/geometry';
 import { prefersReducedMotion } from '../lib/preferences';
-import { getProduct, useStore } from '../store/store';
+import { getProduct } from '../store/store';
 import type { Project, Version } from '../types';
 import { held } from './drag';
 import { camForward, useScene, type SavedCamera } from './sceneState';

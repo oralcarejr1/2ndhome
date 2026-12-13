@@ -131,6 +131,26 @@ export function usePanelLayout(mobile: boolean) {
 function ResizeHandle({ side, width, limit, change }: { side: Side; width: number; limit: number; change: (n: number) => void }) {
   const drag = useRef<{ x: number; width: number } | null>(null);
   const sign = side === 'left' ? 1 : -1;
+  const changeRef = useRef(change);
+  changeRef.current = change;
+  useEffect(() => {
+    const cancel = () => {
+      if (drag.current) changeRef.current(drag.current.width);
+      drag.current = null;
+    };
+    const key = (e: KeyboardEvent) => {
+      if (e.key !== 'Escape' || !drag.current) return;
+      e.preventDefault();
+      e.stopPropagation();
+      cancel();
+    };
+    window.addEventListener('keydown', key, true);
+    window.addEventListener('blur', cancel);
+    return () => {
+      window.removeEventListener('keydown', key, true);
+      window.removeEventListener('blur', cancel);
+    };
+  }, []);
   const label = side === 'left' ? '왼쪽 패널 너비' : '오른쪽 패널 너비';
   const save = (w: number) => {
     try { localStorage.setItem('2ndhome:width:' + side, String(w)); } catch { /* storage unavailable */ }

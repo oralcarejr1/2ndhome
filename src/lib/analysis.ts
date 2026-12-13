@@ -1,5 +1,5 @@
 import { getProduct } from '../store/store';
-import type { FloorPlan, Opening, PersonProfile, PlacedItem, Product, Project, Version, Vec2, Wall } from '../types';
+import type { FloorPlan, Opening, PersonProfile, Project, Version, Vec2, Wall } from '../types';
 import { anthro, fitsThrough, ideals, tiltUpHeight, tvDiagFromWidth, tvDistance, type Level } from './ergonomics';
 import { bodyOf, type Body } from './stack';
 import { add, bboxOf, clamp, dot, intersectConvex, closestOnSeg, itemAxes, localToWorld, mul, norm, pointInPoly, polyOverlap, raySeg, sub, wallPoly } from './geometry';
