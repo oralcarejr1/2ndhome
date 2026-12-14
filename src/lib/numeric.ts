@@ -3,7 +3,9 @@ export type NumericOptions = { unit?: string; min?: number; max?: number };
 export type ParsedNumber = { value: number; error?: never } | { error: string; value?: never };
 
 export function parseNumber(input: string, { unit, min, max }: NumericOptions = {}): ParsedNumber {
-  const text = input.trim().toLowerCase().replace(/[−–]/g, '-').replace(/×/g, '*').replace(/÷/g, '/').replace(/,/g, '.');
+  // A comma followed by exactly three digits groups thousands (120,000원); any other comma is a decimal point (1,5m).
+  const text = input.trim().toLowerCase().replace(/[−–]/g, '-').replace(/×/g, '*').replace(/÷/g, '/')
+    .replace(/(\d),(?=\d{3}(?!\d))/g, '$1').replace(/,/g, '.');
   if (!text) return { error: '값을 입력하세요' };
   if (text.length > 100) return { error: '수식이 너무 깁니다' };
   const scales: Record<string, number> = { mm: 0.1, cm: 1, m: 100 };
@@ -27,7 +29,7 @@ export function parseNumber(input: string, { unit, min, max }: NumericOptions = 
       if (!number) throw new Error(syntax);
       n = Number(number);
     }
-    const suffix = take(/^[a-z]+|^°/);
+    const suffix = take(/^(?:[a-z]+|°|원|개)/);
     if (suffix && suffix !== unit) {
       if (!unit || !scales[unit] || !scales[suffix]) throw new Error('단위를 확인하세요');
       n *= scales[suffix] / scales[unit];

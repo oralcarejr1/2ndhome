@@ -238,6 +238,9 @@ button svg.chevron, .icon-xs > svg, .tile-mini-btn > svg.lucide { width: 13px; h
 .plan-furniture { animation: fade-in 150ms var(--ease); }
 .plan-furniture > polygon { transition: stroke 120ms, stroke-width 120ms; }
 .plan-furniture[data-selected="false"] > polygon[data-k]:hover { stroke: #7099d1; }
+/* Locked pieces keep their tinted fill; the lock icon appears only on hover or selection. */
+.plan-furniture .plan-lock { opacity:0; transition: opacity 120ms; }
+.plan-furniture:hover .plan-lock, .plan-furniture[data-selected="true"] .plan-lock { opacity:1; }
 @media (prefers-reduced-motion: reduce) {
   *, *::after, *::before { transition-duration: 0s !important; animation: none !important; scroll-behavior: auto !important; }
 }

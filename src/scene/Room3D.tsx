@@ -5,6 +5,7 @@ import { wallOccludes } from '../lib/camera';
 import { prefersReducedMotion } from '../lib/preferences';
 import { doorSwingPoly } from '../lib/analysis';
 import { bboxOf, dist, norm, sub } from '../lib/geometry';
+import { effectiveItemDims } from '../lib/stack';
 import { floorTexture } from '../lib/textures';
 import { stagePalette } from '../lib/theme';
 import { activeVersion, getProduct, useStore } from '../store/store';
@@ -343,9 +344,10 @@ export function Room3D({ plan, finishes, wallMode, view, showCeiling }: Props) {
     if (!v || view !== '3d' || wallMode !== 'auto') return [];
     const visible = v.items.filter((it) => !it.hidden);
     const selected = visible.filter((it) => selection.includes(it.id));
-    return (selected.length ? selected : visible).map((it) => ({
-      x: it.x, z: it.z, y: it.y + (it.dims?.h ?? getProduct(it.productId, project)?.dims.h ?? 0) / 2,
-    }));
+    return (selected.length ? selected : visible).map((it) => {
+      const prod = getProduct(it.productId, project);
+      return { x: it.x, z: it.z, y: it.y + (prod ? effectiveItemDims(it, prod).h : it.dims?.h ?? 0) / 2 };
+    });
   }, [project, selection, view, wallMode]);
   const all = plan.rooms.flatMap((r) => r.points).concat(plan.walls.flatMap((w) => [w.a, w.b]));
   const bb = all.length ? bboxOf(all) : { minX: 0, minY: 0, maxX: 400, maxY: 400 };

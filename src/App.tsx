@@ -816,7 +816,7 @@ function Help({ onClose, isMobile }: { onClose: () => void; isMobile: boolean })
     ['Cmd+D / Delete', '복제 / 삭제'],
     ['H / L', '숨기기 / 고정 전환'],
     ['1 / 2 / 3 / 4', '3D / 2D 평면 / 1인칭 / 무드보드'],
-    ['Tab / [ / ]', '집중 모드 / 왼쪽 패널 / 오른쪽 패널'],
+    ['Tab / [ / ]', '집중 모드(캔버스를 누른 뒤) / 왼쪽 패널 / 오른쪽 패널'],
     ['V / M / A', '선택 / 줄자 / 아바타 표시'],
     ['+ / − / 0', '확대 / 축소 / 전체 보기'],
     ['Cmd+Z / Cmd+Shift+Z', '되돌리기 / 다시 실행'],
@@ -860,6 +860,8 @@ function useKeys(planEditActive: boolean) {
   useEffect(() => {
     // Track the way focus was entered. Browsers switch :focus-visible on the Tab keydown itself.
     let keyboardNavigation = false;
+    // Tab toggles focus mode only right after working on the canvas; otherwise it moves focus as usual.
+    let canvasActive = false;
     let endKeyEdit: ((cancel?: boolean) => void) | undefined;
     const end = (cancel = false) => { endKeyEdit?.(cancel); endKeyEdit = undefined; };
     const pan = (active: boolean) => {
@@ -872,7 +874,11 @@ function useKeys(planEditActive: boolean) {
       if (e.code.startsWith('Arrow') || e.code.startsWith('Page')) end();
     };
     const reset = () => { held.free = false; pan(false); end(); };
-    const pointer = () => { keyboardNavigation = false; end(); };
+    const pointer = (e: PointerEvent) => {
+      keyboardNavigation = false;
+      canvasActive = !!(e.target as Element | null)?.closest?.('.drawing canvas, .drawing .plan-stage > svg');
+      end();
+    };
     const k = (e: KeyboardEvent) => {
       const t = e.target as HTMLElement;
       if (e.key === 'Tab' && (e.shiftKey || t?.closest('input,textarea,select,[contenteditable],[role="dialog"],.popover-menu')))
@@ -895,11 +901,12 @@ function useKeys(planEditActive: boolean) {
       }
       if (mod && e.code === 'KeyS') { e.preventDefault(); void s.syncNow(); return; }
       if (e.key === 'Tab' && !e.shiftKey && !mod && !e.altKey && s.view !== 'mood' && !e.repeat &&
-          (!keyboardNavigation || s.focusMode || !t.closest('a,button,[tabindex],summary'))) {
+          (s.focusMode || (canvasActive && !t.closest('a,button,[tabindex],summary')))) {
         e.preventDefault();
         useStore.setState({ focusMode: !s.focusMode });
         return;
       }
+      if (e.key === 'Tab') { canvasActive = false; keyboardNavigation = true; }
       if (e.key === 'Escape' && s.focusMode) { useStore.setState({ focusMode: false }); return; }
       if (mod && e.key.toLowerCase() === 'z') {
         e.preventDefault();

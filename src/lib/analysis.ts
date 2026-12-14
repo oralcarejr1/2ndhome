@@ -169,20 +169,22 @@ function analyze(project: Project, v: Version, onlyId?: string, collisions?: Col
     const A = res[i];
     // An interactive preview checks just its candidate against the room and the existing items.
     if (onlyId && A.it.id !== onlyId) continue;
+    // Rugs and curtains are soft: report wall, floor and ceiling conflicts without blocking placement.
+    const level = PASS_THROUGH_MODELS.has(A.prod.model) ? 'warn' : 'bad';
     // walls
     for (const wp of walls) {
       if (polyOverlap(A.poly, wp) > 0.6) {
-        push(A.it.id, { level: 'bad', msg: '벽과 겹침' });
+        push(A.it.id, { level, msg: '벽과 겹침' });
         break;
       }
     }
     // outside of home
     if (rooms.length && !A.it.locked) {
       const out = A.poly.some((p) => !rooms.some((r) => pointInPoly(p, r) || r.some((_, k) => closestOnSeg(p, r[k], r[(k + 1) % r.length]).d < 1.5)));
-      if (out) push(A.it.id, { level: 'bad', msg: '실내 바닥 밖으로 나감' });
+      if (out) push(A.it.id, { level, msg: '실내 바닥 밖으로 나감' });
     }
     // ceiling
-    if (A.y1 > plan.ceiling + 0.5) push(A.it.id, { level: 'bad', msg: `천장(${plan.ceiling}cm)보다 높음` });
+    if (A.y1 > plan.ceiling + 0.5) push(A.it.id, { level, msg: `천장(${plan.ceiling}cm)보다 높음` });
     if (PASS_THROUGH_MODELS.has(A.prod.model)) continue;
     // door swings
     if (A.y0 < 200) {
