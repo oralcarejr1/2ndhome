@@ -588,6 +588,9 @@ export function PlanEditor({
           useScene.getState().set({ guides: [] });
           return;
         }
+        // Keep the vertices already drawn: Esc completes the wall chain or room, as Enter does.
+        if (tool === 'wall') finishWall();
+        else if (tool === 'room') finishRoom();
         setDraft([]);
         setCalib([]);
         setTool('select');
@@ -678,7 +681,7 @@ export function PlanEditor({
 
   const activeToolHint =
     tool === 'wall'
-      ? '클릭으로 벽 꼭짓점 · 더블클릭/Enter 완료 · Alt 직각 스냅 해제'
+      ? '클릭으로 벽 꼭짓점 · 더블클릭/Enter/Esc 완료 · Alt 직각 스냅 해제'
       : tool === 'room'
         ? '클릭으로 바닥 꼭짓점 · 시작점/더블클릭으로 완성'
         : tool === 'door' || tool === 'window'
@@ -1079,7 +1082,7 @@ export function PlanEditor({
                     style={{ pointerEvents: tool === 'furn' ? 'auto' : 'none', cursor: tool === 'furn' && !r.it.locked ? 'grab' : undefined }}
                   />
                   {!focused && r.it.locked && (
-                    <Lock x={c[0] - px * 6} y={c[1] - px * 24} width={12 * px} height={12 * px} color={P.furnText} pointerEvents="none" />
+                    <Lock className="plan-lock" x={c[0] - px * 6} y={c[1] - px * 24} width={12 * px} height={12 * px} color={P.furnText} pointerEvents="none" />
                   )}
                   {!moving && (big || on) && (
                     <text

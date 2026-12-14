@@ -21,6 +21,13 @@ describe('number fields', () => {
     expect(parseNumber('12mm', { unit: '°' }).error).toBeTruthy();
     expect(parseNumber('2.5', { unit: '개' }).error).toBeTruthy();
   });
+  it('reads thousands separators and the field unit typed after a price or count', () => {
+    expect(parseNumber('120,000', { unit: '원' })).toEqual({ value: 120000 });
+    expect(parseNumber('1,200,000원', { unit: '원' })).toEqual({ value: 1200000 });
+    expect(parseNumber('3개', { unit: '개' })).toEqual({ value: 3 });
+    expect(parseNumber('1,5m', { unit: 'cm' })).toEqual({ value: 150 });
+    expect(parseNumber('3원', { unit: 'cm' }).error).toBeTruthy();
+  });
 });
 
 const state = useStore.getState;
@@ -134,5 +141,15 @@ describe('placement preview', () => {
     expect(issues().some((issue) => issue.level === 'bad')).toBe(false);
     probe.x = -1e5;
     expect(issues().some((issue) => issue.msg.includes('밖'))).toBe(true);
+  });
+
+  it('warns about a curtain taller than the ceiling without blocking placement', () => {
+    const p = sampleProject();
+    p.plan.ceiling = 225;
+    const v = p.versions[0];
+    const curtain = { id: 'curtain', productId: 'gen-curtain', x: v.items[0].x, z: v.items[0].z, y: 0, rot: 0 };
+    const issues = computeIssues(p, { ...v, items: [...v.items, curtain] }, curtain.id).get(curtain.id) ?? [];
+    expect(issues.some((issue) => issue.msg.includes('천장') && issue.level === 'warn')).toBe(true);
+    expect(issues.some((issue) => issue.level === 'bad')).toBe(false);
   });
 });

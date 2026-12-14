@@ -1028,7 +1028,8 @@ const ItemNode = memo(function ItemNode({
       <group scale={[it.mirror ? -1 : 1, 1, 1]}>
         <ItemModel item={it} prod={prod} imageRef={imageRef} />
       </group>
-      {it.locked && !walk && (
+      {/* Locked pieces (built-in structure especially) show their badge only on hover or selection. */}
+      {it.locked && !walk && (sel || hover) && (
         <Html position={[0, dims.h + 8, 0]} center style={{ pointerEvents: 'none' }} zIndexRange={[10, 0]}>
           <div className="locked-badge" aria-label="고정됨"><Lock size={12} /></div>
         </Html>
