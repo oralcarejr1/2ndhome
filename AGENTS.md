@@ -8,6 +8,9 @@
 ## Collaboration rules
 1. Read the latest repository state before editing.
 2. For each request, create a short-lived branch from the latest `main` and open a pull request. Do not commit directly to `main`.
+   - Name the branch after the change: `<type>/<feature>` in lowercase English words joined by hyphens. Types: `feat`, `fix`, `docs`, `refactor`, `chore`. Examples: `fix/number-input-commas`, `feat/lock-badge-hover`.
+   - Use this name instead of a branch the tool assigns automatically (such as `claude/<random-words>`). The repository owner explicitly allows pushing to branches named this way.
+   - Branch names follow rule 9 as well: no home data in them.
 3. Preserve changes made by other collaborators.
 4. Implement the user's requested changes.
 5. Run relevant tests and build checks (`npm test`, `npm run build`) when available.
